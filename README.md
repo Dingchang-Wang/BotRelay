@@ -29,6 +29,14 @@ flowchart LR
 ```
 
 所有消息收发都由本机插件 worker 负责。插件不修改 Orca 源码，连接配置和凭证保存在 Orca 插件自己的加密存储中。
+## Screenshots
+
+The plugin manifest includes a cover image and two panel screenshots. They use sanitized demo data and contain no Bot Secret, webhook URL, or personal account information.
+
+![WeCom Connector panel](docs/images/panel.png)
+
+![QR binding flow](docs/images/qr-flow.png)
+
 
 ## 安装
 
@@ -41,7 +49,7 @@ flowchart LR
 社区目录索引完成前，也可以从固定版本的 Git URL 安装：
 
 ```text
-https://github.com/Dingchang-Wang/wecomm_orca_bridge#v1.0.4
+https://github.com/Dingchang-Wang/wecomm_orca_bridge#v1.0.5
 ```
 
 ### 本地开发加载

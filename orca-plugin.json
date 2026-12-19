@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "wecom-connector",
   "name": "WeCom Connector",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Connect Orca Bots to WeCom API-mode smart bots through the official long-lived WebSocket, with QR onboarding, streaming replies, file transfer, and interactive prompts.",
   "author": {
     "name": "Dingchang-Wang",
@@ -125,9 +125,36 @@
     ]
   },
   "capabilities": [
-    { "kind": "storage:own" },
-    { "kind": "secrets:own" },
-    { "kind": "settings:own" },
-    { "kind": "notifications:show" }
-  ]
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ],
+  "cover": {
+    "path": "docs/images/cover.png",
+    "alt": "WeCom Connector panel showing connected WeCom bots and connection status"
+  },
+  "screenshots": [
+    {
+      "path": "docs/images/panel.png",
+      "alt": "WeCom Connector panel showing two connected WeCom bots",
+      "caption": "Manage multiple WeCom connections from the Orca sidebar.",
+      "theme": "light"
+    },
+    {
+      "path": "docs/images/qr-flow.png",
+      "alt": "WeCom Connector QR binding dialog in the Orca sidebar",
+      "caption": "Bind a WeCom API-mode smart bot with a local QR flow.",
+      "theme": "light"
+    }
+  ],
+  "icon": "docs/images/icon.png"
 }

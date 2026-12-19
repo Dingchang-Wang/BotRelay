@@ -19,7 +19,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
-const VERSION = '1.0.4';
+const VERSION = '1.0.5';
 const RUNTIME_PATH =
   process.env.ORCA_WECOM_CONNECTOR_RUNTIME ||
   join(

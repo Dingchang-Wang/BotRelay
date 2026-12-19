@@ -39,7 +39,7 @@ import {
 } from './lib/media.mjs';
 import { buildAskCard, buildResultCard, buildStopCard, newTaskId } from './lib/cards.mjs';
 
-export const PLUGIN_VERSION = '1.0.4';
+export const PLUGIN_VERSION = '1.0.5';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 

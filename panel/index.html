@@ -347,7 +347,7 @@
     top.textContent = s.statusText || '运行中';
     top.className = 'pill' + (s.online > 0 ? ' online' : '');
     $('topMeta').innerHTML = [
-      '版本 ' + esc(s.version || '1.0.4'),
+      '版本 ' + esc(s.version || '1.0.5'),
       '回调端口 ' + esc(s.callbackPort == null ? '未启动' : s.callbackPort),
       '队列 ' + esc(s.queuedTotal || 0) + ' · 在途 ' + esc(s.inflightTotal || 0),
       '超时 ' + esc((s.settings && s.settings.requestTimeoutSec) || 900) + 's',
@@ -773,25 +773,25 @@
   function demoData(name) {
     if (name === 'wecom.logs') {
       return { logs: [
-        { time: '10:00:01', level: 'info', text: '[研发助手] 已连接企微长连接网关（机器人 wxyz…）' },
-        { time: '10:00:12', level: 'info', text: '[研发助手] 入队 req_1a2b3c… · single:zhangsan · 排队 0' }
+        { time: '10:00:01', level: 'info', text: '[Engineering Bot] 已连接企业微信长连接网关（机器人 wecom…）' },
+        { time: '10:00:12', level: 'info', text: '[Engineering Bot] 入队 req_demo… · single:demo-user · 排队 0' }
       ] };
     }
     if (name === 'wecom.bots') {
-      return { ok: true, bots: [{ id: 'b1', name: 'Coder', agent: 'claude', boundCount: 1 }] };
+      return { ok: true, bots: [{ id: 'b1', name: 'Engineering Bot', agent: 'Orca Bot', boundCount: 1 }] };
     }
     if (name === 'wecom.qr.start' || name === 'wecom.qr.poll') {
-      return { ok: true, scode: 'demo', authUrl: 'https://example.com/', status: 'init', message: '等待扫码…（预览模式）', remainSec: 300, steps: [], orcaBotName: 'Coder',
+      return { ok: true, scode: 'demo', authUrl: 'https://example.com/', status: 'init', message: '等待扫码…（预览模式）', remainSec: 300, steps: [], orcaBotName: 'Engineering Bot',
         svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#fff"/><rect x="1" y="1" width="8" height="8" fill="none" stroke="#000"/></svg>' };
     }
     if (name === 'wecom.state') {
       return {
-        version: '1.0.4', statusText: '运行中 · 已连接 1 个', online: 1, total: 2, queuedTotal: 1, inflightTotal: 0,
+        version: '1.0.5', statusText: '运行中 · 已连接 2 个', online: 2, total: 2, queuedTotal: 0, inflightTotal: 0,
         callbackPort: 51234, mcpPath: '~/.orca-wecom-connector/mcp-bridge.mjs',
         settings: { requestTimeoutSec: 900, queueConcurrency: 1, autoConnect: true },
         connections: [
-          { id: 'c_demo1', name: 'Coder', botIdMasked: 'wxyz…abcd', orcaBotName: 'Coder', hasWebhook: true, status: 'online', statusLabel: '在线', detail: '', queue: 0, inflight: 0, ownerName: '张三', ownerUserId: 'zh***an', allowedUsers: [], automationIdMasked: 'bb6f65…68a8', webhookHint: 'https://…/', lastActivityText: '10:00:12' },
-          { id: 'c_demo2', name: 'Ops', botIdMasked: 'mnop…efgh', orcaBotName: 'Ops', hasWebhook: true, status: 'auth_failed', statusLabel: '认证失败', detail: '40001 secret 无效', queue: 1, inflight: 0, ownerName: '李四', ownerUserId: 'li***si', allowedUsers: [], automationIdMasked: '—', webhookHint: 'https://…/', lastActivityText: '—' }
+          { id: 'c_demo1', name: 'Engineering Bot', botIdMasked: 'wecom…abcd', orcaBotName: 'Engineering Bot', hasWebhook: true, status: 'online', statusLabel: '在线', detail: '', queue: 0, inflight: 0, ownerName: 'Demo User', ownerUserId: 'demo-…user', allowedUsers: [], automationIdMasked: 'auto…demo', webhookHint: 'https://…/', lastActivityText: '10:00:12' },
+          { id: 'c_demo2', name: 'Operations Bot', botIdMasked: 'wecom…efgh', orcaBotName: 'Operations Bot', hasWebhook: true, status: 'online', statusLabel: '在线', detail: '', queue: 0, inflight: 0, ownerName: 'Demo User', ownerUserId: 'demo-…user', allowedUsers: [], automationIdMasked: 'auto…ops', webhookHint: 'https://…/', lastActivityText: '10:00:09' }
         ]
       };
     }
