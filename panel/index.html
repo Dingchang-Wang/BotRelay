@@ -1,0 +1,804 @@
+<!-- 企业微信连接器面板（Orca html panel fragment）。
+     所有网络与敏感操作都在 worker 里；面板只通过 orca.plugin.request / orca.plugin.on 通信。 -->
+<meta charset="utf-8">
+<style>
+  :root{
+    --bg: var(--orca-background, #F7F6F2);
+    --card: var(--orca-card, #FFFFFF);
+    --fg: var(--orca-foreground, #2C2C2A);
+    --fg2: var(--orca-muted-foreground, #5F5E5A);
+    --border: var(--orca-border, #D3D1C7);
+    --input: var(--orca-input, #C9C7BE);
+    --muted: var(--orca-muted, rgba(127,127,127,.10));
+    --accent: var(--orca-primary, #534AB7);
+    --accent-fg: var(--orca-primary-foreground, #FFFFFF);
+    --hover: var(--orca-accent, rgba(127,127,127,.12));
+    --ok: #0F6E56; --ok-bg: rgba(15,110,86,.12);
+    --warn: #854F0B; --warn-bg: rgba(133,79,11,.14);
+    --danger: var(--orca-destructive, #A32D2D); --danger-bg: rgba(163,45,45,.12);
+    --radius: var(--orca-radius, 10px);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{font:13px/1.6 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+       color:var(--fg);background:var(--bg);padding:12px}
+  h1{font-size:15px;font-weight:650;margin:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  h2{font-size:12px;font-weight:650;color:var(--fg2);margin:0}
+  .brand{width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;color:var(--accent)}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:12px;margin:10px 0}
+  .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .spacer{flex:1}
+  .muted{color:var(--fg2)}
+  .small{font-size:11px}
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}
+  button{font:inherit;font-size:12px;padding:5px 11px;border-radius:7px;border:1px solid var(--input);
+         background:var(--card);color:var(--fg);cursor:pointer;transition:background .12s}
+  button:hover{background:var(--hover)}
+  button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
+  button.primary:hover{filter:brightness(1.06)}
+  button.danger{color:var(--danger);border-color:var(--danger)}
+  button.link{border:none;background:none;padding:0;color:var(--accent);text-decoration:underline;font-size:12px}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  input,select,textarea{font:inherit;font-size:12px;padding:5px 8px;border-radius:7px;border:1px solid var(--input);
+         background:var(--card);color:var(--fg);width:100%}
+  textarea{resize:vertical;min-height:54px}
+  label{display:block;font-size:11px;color:var(--fg2);margin:7px 0 3px}
+  select{min-width:180px}
+  .pill{display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:1px 8px;border-radius:999px;
+        border:1px solid var(--border);background:var(--muted);color:var(--fg2);white-space:nowrap}
+  .pill.online{background:var(--ok-bg);color:var(--ok);border-color:transparent}
+  .pill.warn{background:var(--warn-bg);color:var(--warn);border-color:transparent}
+  .pill.err{background:var(--danger-bg);color:var(--danger);border-color:transparent}
+  .bind-card{display:flex;flex-direction:column;gap:6px}
+  .bind-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .bind-row select{flex:1;min-width:160px}
+  .conn{border:1px solid var(--border);border-radius:var(--radius);padding:11px;margin:8px 0;background:var(--card)}
+  .conn .title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .conn .title b{font-weight:650;font-size:13px}
+  .meta{display:flex;gap:12px;flex-wrap:wrap;font-size:11px;color:var(--fg2);margin-top:5px}
+  .meta code{color:var(--fg)}
+  .actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}
+  .note{font-size:11px;color:var(--warn);margin-top:5px}
+  .edit-box{margin-top:9px;border-top:1px dashed var(--border);padding-top:8px}
+  .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+  .form-grid .full{grid-column:1 / -1}
+  .err{color:var(--danger);font-size:12px;margin-top:6px;white-space:pre-wrap}
+  .okmsg{color:var(--ok);font-size:12px;margin-top:6px}
+  .hint{font-size:11px;color:var(--fg2);margin-top:4px}
+  .logs{max-height:240px;overflow:auto;background:var(--muted);border-radius:8px;padding:6px 8px;
+        font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;white-space:pre-wrap}
+  .logs div{padding:1px 0;word-break:break-all}
+  .logs .t{color:var(--fg2);margin-right:6px}
+  .logs .warn{color:var(--warn)}
+  .logs .error{color:var(--danger)}
+  details.manual{margin-top:8px;border-top:1px dashed var(--border);padding-top:6px}
+  details.manual summary{cursor:pointer;font-size:12px;color:var(--fg2)}
+  .toast{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);background:var(--fg);color:var(--bg);
+         padding:6px 12px;border-radius:999px;font-size:12px;opacity:0;transition:opacity .18s;pointer-events:none;z-index:50}
+  .toast.show{opacity:.92}
+  .hidden{display:none !important}
+  /* Visual hierarchy and narrow-sidebar ergonomics */
+  body{max-width:760px;margin:0 auto;padding:clamp(8px,2vw,16px)}
+  .page-header{position:sticky;top:0;z-index:10;padding:4px 0 10px;background:linear-gradient(var(--bg) 78%,transparent);backdrop-filter:blur(8px)}
+  .page-header .brand{width:28px;height:28px;border-radius:8px;background:var(--accent);color:var(--accent-fg)}
+  .card{box-shadow:0 1px 2px rgba(0,0,0,.04);transition:border-color .16s,box-shadow .16s}
+  .card:hover{border-color:var(--accent);box-shadow:0 5px 18px rgba(0,0,0,.06)}
+  .hero{border-color:var(--accent);background:linear-gradient(135deg,var(--card),var(--muted))}
+  .section-head{display:flex;align-items:center;gap:8px}
+  .section-head h2{font-size:12px;letter-spacing:.01em}
+  .section-kicker{font-size:11px;color:var(--fg2);margin-top:2px}
+  .empty-state{display:flex;align-items:center;gap:10px;padding:22px 12px;color:var(--fg2);text-align:left}
+  .empty-state .empty-icon{width:30px;height:30px;border-radius:9px;background:var(--muted);display:grid;place-items:center;color:var(--accent);font-size:16px}
+  .storage-card{display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--muted);border:1px solid transparent;border-radius:var(--radius);margin:10px 0}
+  .storage-card .storage-icon{width:28px;height:28px;border-radius:8px;background:var(--card);display:grid;place-items:center;color:var(--accent);flex:0 0 auto}
+  .storage-card strong{font-size:12px}
+  .storage-card .storage-copy{font-size:11px;color:var(--fg2);line-height:1.45}
+  button{transition:background .12s,color .12s,border-color .12s,transform .12s}
+  button:not(:disabled):active{transform:translateY(1px)}
+  button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .conn{transition:border-color .16s,box-shadow .16s}
+  .conn:hover{border-color:var(--accent);box-shadow:0 4px 14px rgba(0,0,0,.05)}
+  .actions button{min-height:30px}
+  .delete-confirm{display:flex;align-items:center;gap:8px;margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--danger-bg);color:var(--danger);font-size:11px}
+  .delete-confirm .confirm-copy{flex:1}
+  .delete-confirm button{min-height:28px}
+  @media (max-width:520px){
+    .form-grid{grid-template-columns:1fr}
+    .form-grid .full{grid-column:auto}
+    .bind-row{align-items:stretch}
+    .bind-row select{min-width:0}
+    .bind-row button{width:100%}
+    .meta{gap:6px 10px}
+    .actions button{flex:1 1 auto}
+    .dialog{width:100%}
+  }
+  @media (prefers-reduced-motion:reduce){*,*::before,*::after{transition-duration:.01ms !important;animation-duration:.01ms !important;animation-iteration-count:1 !important}}
+
+
+  /* 扫码对话框（对标飞书连接器的安全设置弹窗） */
+  .overlay{position:fixed;inset:0;background:rgba(0,0,0,.38);display:flex;align-items:center;justify-content:center;z-index:40;padding:12px}
+  .dialog{background:var(--card);border:1px solid var(--border);border-radius:14px;width:min(390px,100%);
+          max-height:92vh;overflow:auto;box-shadow:0 18px 50px rgba(0,0,0,.28)}
+  .dialog-head{display:flex;align-items:center;gap:8px;padding:12px 14px 4px}
+  .dialog-head b{font-size:14px;font-weight:650}
+  .dialog-body{padding:8px 16px 6px;text-align:center}
+  .qr-frame{width:172px;height:172px;margin:4px auto 10px;background:#fff;border-radius:10px;padding:10px;
+            display:flex;align-items:center;justify-content:center;border:1px solid var(--border);transition:opacity .2s,filter .2s}
+  .qr-frame svg{width:152px;height:152px;display:block;color:#111}
+  .qr-frame.inactive{opacity:.3;filter:blur(1.5px)}
+  .qr-frame.loading{animation:pulse 1.4s ease-in-out infinite}
+  @keyframes pulse{0%,100%{opacity:.6}50%{opacity:.25}}
+  .lead{font-size:13px;line-height:1.6;margin:0 0 6px;color:var(--fg)}
+  .status-line{font-size:12px;color:var(--fg2);min-height:18px}
+  .countdown{font-size:11px;color:var(--fg2)}
+  .dialog-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px 14px}
+  .steps{text-align:left;margin:8px 0 0;padding:0;list-style:none;font-size:12px}
+  .steps li{display:flex;align-items:center;gap:8px;padding:4px 0}
+  .steps .dot{width:16px;height:16px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;
+              font-size:10px;flex:0 0 auto;border:1px solid var(--border);color:var(--fg2)}
+  .steps li.done .dot{background:var(--ok-bg);color:var(--ok);border-color:transparent}
+  .steps li.running .dot{border-color:var(--accent);color:var(--accent);animation:pulse 1.2s ease-in-out infinite}
+  .steps li.error .dot{background:var(--danger-bg);color:var(--danger);border-color:transparent}
+  .steps .detail{margin-left:auto;color:var(--fg2);font-size:11px}
+  .success-mark{width:46px;height:46px;border-radius:50%;background:var(--ok-bg);color:var(--ok);
+                display:flex;align-items:center;justify-content:center;font-size:24px;margin:6px auto 8px}
+  .alert{color:var(--danger);font-size:12px;margin-top:6px;text-align:left;white-space:pre-wrap}
+</style>
+
+<h1 class="page-header">
+  <span class="brand" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+      <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v7A2.5 2.5 0 0 1 17.5 15H12l-4.2 3.4c-.5.4-1.3.1-1.3-.6V15H6.5A2.5 2.5 0 0 1 4 12.5v-7Z"/>
+    </svg>
+  </span>
+  <span>企业微信</span>
+  <span id="topStatus" class="pill" aria-live="polite">加载中…</span>
+  <span class="spacer"></span>
+  <label class="small" style="margin:0;display:inline-flex;align-items:center;gap:4px;color:var(--fg2)">
+    <input type="checkbox" id="autoReconnect" style="width:auto"> 自动重连
+  </label>
+  <button id="btnDiagnostics" class="small" title="复制脱敏诊断 JSON">诊断</button>
+  <button id="btnRefresh" class="small">刷新</button>
+</h1>
+<div class="row small muted" id="topMeta" style="margin-top:4px"></div>
+
+<!-- 扫码绑定 -->
+<div class="card bind-card hero">
+  <div class="row">
+    <h2>绑定企业微信</h2>
+    <span class="spacer"></span>
+    <span class="small muted" id="botHint"></span>
+  </div>
+  <div class="bind-row">
+    <select id="botSelect" aria-label="选择 Orca Bot"></select>
+    <button id="btnQrStart" class="primary">扫码绑定</button>
+  </div>
+  <div class="hint">用企业微信扫一扫，按提示创建「API 模式智能机器人」。绑定、Bot 工具注册、自动化创建与连接都会自动完成。</div>
+  <div id="bindErr" class="err"></div>
+
+  <details class="manual" id="manualCard">
+    <summary>手动填写 BotID / Secret</summary>
+    <div class="form-grid" style="margin-top:6px">
+      <div><label>连接名称（可选）</label><input id="mName" placeholder="默认使用 Orca Bot 名称"></div>
+      <div><label>BotID</label><input id="mBotId" placeholder="企微工作台里的机器人 ID"></div>
+      <div class="full"><label>Secret</label><input id="mSecret" type="password" autocomplete="off" placeholder="只在本地加密保存"></div>
+    </div>
+    <div class="actions"><button id="btnManualSave">添加并连接</button></div>
+    <div id="manualErr" class="err"></div>
+  </details>
+</div>
+
+<!-- 连接列表 -->
+<div class="card">
+  <div class="row section-head">
+    <div><h2>已绑定的企业微信</h2><div class="section-kicker">管理连接与运行状态</div></div>
+    <span class="spacer"></span>
+    <span class="small muted" id="listHint"></span>
+  </div>
+  <div id="connList"></div>
+</div>
+
+<div class="storage-card" id="storagePolicy" aria-live="polite">
+  <div class="storage-icon" aria-hidden="true">&#9635;</div>
+  <div><strong>文件空间自动管理</strong><div class="storage-copy">入站附件和发送文件会定期清理，避免长期占用磁盘</div></div>
+</div>
+
+<!-- 日志 -->
+<div class="card">
+  <div class="row section-head">
+    <div><h2>最近日志（脱敏）</h2><div class="section-kicker">仅显示脱敏后的运行记录</div></div>
+    <span class="spacer"></span>
+    <button id="btnLogs" class="small">刷新</button>
+  </div>
+  <div class="logs" id="logs" style="margin-top:6px" aria-live="polite"></div>
+</div>
+
+<!-- 扫码对话框 -->
+<div id="qrOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="qrTitle">
+  <div class="dialog">
+    <div class="dialog-head">
+      <span class="brand" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+          <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v7A2.5 2.5 0 0 1 17.5 15H12l-4.2 3.4c-.5.4-1.3.1-1.3-.6V15H6.5A2.5 2.5 0 0 1 4 12.5v-7Z"/>
+        </svg>
+      </span>
+      <b id="qrTitle">连接企业微信</b>
+      <span class="spacer"></span>
+      <button id="qrCloseX" class="small" aria-label="关闭">✕</button>
+    </div>
+    <div class="dialog-body" id="qrBody"></div>
+    <div class="dialog-foot" id="qrFoot"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function () {
+  'use strict';
+  var api = (typeof orca !== 'undefined' && orca) ? orca : (window.orca || null);
+  var plugin = api && api.plugin ? api.plugin : null;
+  var demo = !plugin || typeof plugin.request !== 'function';
+
+  var state = {
+    snapshot: null,
+    bots: [],
+    botsError: '',
+    editing: null,
+    confirmDelete: null,
+    qr: null,
+    qrTimer: null,
+    qrBusy: false,
+    lastLogs: [],
+    modalOpen: false,
+    modalMode: 'qr', // qr | provisioning | connected | failed
+  };
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+  function toast(text) {
+    var el = $('toast');
+    el.textContent = text;
+    el.classList.add('show');
+    clearTimeout(el._t);
+    el._t = setTimeout(function () { el.classList.remove('show'); }, 2400);
+  }
+  function req(name, input, timeoutMs) {
+    if (demo) return Promise.resolve(demoData(name, input));
+    return timeoutMs
+      ? plugin.request(name, input || {}, { timeoutMs: timeoutMs })
+      : plugin.request(name, input || {});
+  }
+  function copy(text, label) {
+    var done = function () { toast('已复制' + (label ? '：' + label : '')); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text, label); });
+    } else { fallbackCopy(text, label); }
+  }
+  function fallbackCopy(text, label) {
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); toast('已复制' + (label ? '：' + label : '')); } catch (e) { toast('复制失败，请手动选择'); }
+    document.body.removeChild(ta);
+  }
+  function fmtRemain(sec) {
+    var s = Math.max(0, Number(sec) || 0);
+    var m = Math.floor(s / 60), r = s % 60;
+    return (m > 0 ? m + ' 分 ' : '') + r + ' 秒';
+  }
+
+  // ---------------------------------------------------------------- 数据
+  function loadState() {
+    return req('wecom.state').then(function (s) {
+      state.snapshot = s || {};
+      state.lastLogs = (state.snapshot && state.snapshot.logs) || [];
+      render();
+    }).catch(function (e) {
+      $('topStatus').textContent = '无法读取状态';
+      $('topStatus').className = 'pill err';
+      $('topStatus').title = String(e && e.message || e);
+    });
+  }
+  function loadLogs() {
+    return req('wecom.logs').then(function (r) {
+      state.lastLogs = (r && r.logs) || [];
+    }).catch(function () { /* ignore */ });
+  }
+  function loadBots() {
+    return req('wecom.bots').then(function (r) {
+      state.bots = (r && r.bots) || [];
+      state.botsError = (r && !r.ok) ? (r.error || '读取 Orca Bot 列表失败') : '';
+      renderBotSelect();
+    }).catch(function (e) {
+      state.bots = [];
+      state.botsError = String(e && e.message || e);
+      renderBotSelect();
+    });
+  }
+
+  function renderBotSelect() {
+    var sel = $('botSelect');
+    var prev = sel.value;
+    var bots = state.bots || [];
+    var opts = [];
+    if (!bots.length) {
+      opts.push('<option value="">' + (state.botsError ? '无法读取 Orca Bot 列表' : '还没有 Orca Bot') + '</option>');
+    } else {
+      bots.forEach(function (b) {
+        var label = b.name + (b.agent ? ' · ' + b.agent : '') + (b.boundCount ? ' · 已绑定 ' + b.boundCount + ' 个' : '');
+        opts.push('<option value="' + esc(b.id) + '">' + esc(label) + '</option>');
+      });
+    }
+    sel.innerHTML = opts.join('');
+    if (prev && bots.some(function (b) { return b.id === prev; })) sel.value = prev;
+    $('botHint').textContent = state.botsError ? state.botsError : (bots.length ? '共 ' + bots.length + ' 个 Orca Bot' : '请先在 Orca 里创建 Bot');
+    if (state.botsError) $('bindErr').textContent = state.botsError;
+  }
+
+  // ---------------------------------------------------------------- 渲染
+  function render() {
+    var s = state.snapshot || {};
+    var top = $('topStatus');
+    top.textContent = s.statusText || '运行中';
+    top.className = 'pill' + (s.online > 0 ? ' online' : '');
+    $('topMeta').innerHTML = [
+      '版本 ' + esc(s.version || '1.0.4'),
+      '回调端口 ' + esc(s.callbackPort == null ? '未启动' : s.callbackPort),
+      '队列 ' + esc(s.queuedTotal || 0) + ' · 在途 ' + esc(s.inflightTotal || 0),
+      '超时 ' + esc((s.settings && s.settings.requestTimeoutSec) || 900) + 's',
+      '并发 ' + esc((s.settings && s.settings.queueConcurrency) || 1),
+      '网关 ' + esc((s.settings && (s.settings.gatewayUrl || '默认')) || '默认')
+    ].join(' · ');
+
+    renderConns(s.connections || []);
+    renderLogs();
+    $('listHint').textContent = (s.connections || []).length ? '' : '还没有绑定：先选择 Orca Bot 并扫码绑定。';
+    $('autoReconnect').checked = !(s.settings && s.settings.autoConnect === false);
+    var policy = s.storagePolicy || {};
+    var storage = $('storagePolicy');
+    if (storage) {
+      storage.querySelector('.storage-copy').textContent =
+        '\u5165\u7ad9\u9644\u4ef6 ' + (policy.inboundTtlDays || 7) + ' \u5929 / \u9650\u989d ' + Math.round((policy.inboundMaxBytes || 209715200) / 1048576) + ' MB\uFF0C' + '\u53D1\u9001\u6587\u4EF6 ' + (policy.outboxTtlDays || 3) + ' \u5929 / \u9650\u989D ' + Math.round((policy.outboxMaxBytes || 209715200) / 1048576) + ' MB\u3002';
+    }
+  }
+
+  function statusPill(c) {
+    var cls = c.status === 'online' ? ' online' : (c.status === 'auth_failed' ? ' err' : (c.status === 'offline' ? '' : ' warn'));
+    return '<span class="pill' + cls + '" title="' + esc(c.detail || '') + '">' + esc(c.statusLabel || c.status) + '</span>';
+  }
+
+  function renderConns(rows) {
+    var host = $('connList');
+    if (!rows.length) { host.innerHTML = '<div class="empty-state"><span class="empty-icon" aria-hidden="true">&#43;</span><div><strong>\u8FD8\u6CA1\u6709\u7ED1\u5B9A</strong><div class="small muted">\u5148\u9009\u62E9 Orca Bot\u5E76\u626B\u7801\u6216\u624B\u52A8\u586B\u5199 BotID / Secret\u5B8C\u6210\u7ED1\u5B9A</div></div></div>'; return; }
+    host.innerHTML = rows.map(connHtml).join('');
+    host.querySelectorAll('[data-act]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        onConnAction(btn.getAttribute('data-act'), btn.getAttribute('data-id'));
+      });
+    });
+    host.querySelectorAll('[data-save]').forEach(function (btn) {
+      btn.addEventListener('click', function () { saveEdit(btn.getAttribute('data-id')); });
+    });
+    host.querySelectorAll('[data-add-user]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var id = btn.getAttribute('data-id');
+        var user = btn.getAttribute('data-add-user');
+        var ta = $('e-allow-' + id);
+        if (!ta || !user) return;
+        var list = ta.value.split(/[,\n，;；\s]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+        if (list.indexOf(user) < 0) list.push(user);
+        ta.value = list.join('\n');
+        btn.disabled = true;
+      });
+    });
+  }
+
+  function connHtml(c) {
+    var editing = state.editing === c.id;
+    var deleting = state.confirmDelete === c.id;
+    var h = '';
+    h += '<div class="conn">';
+    h += '<div class="title"><b>' + esc(c.name) + '</b>' + statusPill(c);
+    h += '<span class="spacer"></span><span class="small muted">队列 ' + esc(c.queue) + ' · 在途 ' + esc(c.inflight) + '</span></div>';
+    h += '<div class="meta">';
+    h += '<span>Orca Bot <code class="mono">' + esc(c.orcaBotName || '—') + '</code></span>';
+    h += '<span>机器人 <code class="mono">' + esc(c.botIdMasked || '—') + '</code></span>';
+    h += '<span>所有者 <code class="mono">' + esc(c.ownerName || c.ownerUserId || '待首条消息绑定') + '</code></span>';
+    h += '<span>最后活动 ' + esc(c.lastActivityText || '—') + '</span>';
+    h += '</div>';
+    if (c.detail) {
+      h += '<div class="note">' + esc(c.detail) + '</div>';
+    }
+    h += '<div class="actions">';
+    if (c.status === 'online' || c.status === 'connecting' || c.status === 'reconnecting') {
+      h += '<button data-act="disconnect" data-id="' + esc(c.id) + '">断开</button>';
+    } else {
+      h += '<button data-act="connect" data-id="' + esc(c.id) + '">连接</button>';
+    }
+    h += '<button data-act="test" data-id="' + esc(c.id) + '">测试</button>';
+    h += '<button data-act="edit-toggle" data-id="' + esc(c.id) + '">' + (editing ? '收起' : '编辑') + '</button>';
+    h += '<button data-act="delete" data-id="' + esc(c.id) + '" class="danger">' + (deleting ? '确认删除' : '删除') + '</button>';
+    h += '</div>';
+    if (deleting) {
+      h += '<div class="delete-confirm" role="alert"><span class="confirm-copy">确认删除此连接？本地 Secret、Webhook URL、队列、历史和对应自动化都会清除。</span><button data-act="delete-cancel" data-id="' + esc(c.id) + '">取消</button></div>';
+    }
+
+    if (editing) {
+      h += '<div class="edit-box">';
+      h += '<label>连接名称</label><input id="e-name-' + esc(c.id) + '" value="' + esc(c.name) + '">';
+      h += '<label>谁可以提问（额外 userid，逗号、空格或换行分隔；所有者始终可以）</label>';
+      h += '<textarea id="e-allow-' + esc(c.id) + '" placeholder="zhangsan, lisi">' + esc((c.allowedUsers || []).join('\n')) + '</textarea>';
+      h += '<div class="hint">所有者：' + esc(c.ownerName ? c.ownerName + '（' + (c.ownerUserId || '') + '）' : '尚未绑定（第一个给机器人发消息的人会自动成为所有者）') + '</div>';
+      if (c.pairingCode) {
+        h += '<div class="hint">配对码：<code class="mono">' + esc(c.pairingCode) + '</code>（在私聊发送 <code>pair ' + esc(c.pairingCode) + '</code> 可重新绑定所有者）</div>';
+      }
+      var seen = (c.seenPeople || []).filter(function (p) { return (c.allowedUsers || []).indexOf(p.id) < 0; });
+      if (seen.length) {
+        h += '<div class="hint">见过的成员（点击加入名单）：';
+        seen.slice(0, 12).forEach(function (p) {
+          h += '<button type="button" class="small" style="padding:1px 6px;margin:2px 4px 0 0" data-add-user="' + esc(p.id) + '" data-id="' + esc(c.id) + '">' +
+               esc(p.name || p.id) + '（' + esc(p.id) + '）</button>';
+        });
+        h += '</div>';
+      }
+      h += '<div class="actions"><button class="primary" data-save="1" data-id="' + esc(c.id) + '">保存</button>' +
+           '<button type="button" data-act="regen-pair" data-id="' + esc(c.id) + '">重新生成配对码</button>' +
+           '<button type="button" data-act="reset-owner" data-id="' + esc(c.id) + '">解除所有者</button></div>';
+      h += '<div class="err" id="e-err-' + esc(c.id) + '"></div>';
+      h += '<div class="hint">自动化：' + esc(c.automationIdMasked || '—') + ' · Webhook：' + esc(c.webhookHint || (c.hasWebhook ? '已保存' : '未配置')) + '</div>';
+      h += '</div>';
+    }
+    h += '</div>';
+    return h;
+  }
+
+  function renderLogs() {
+    var rows = state.lastLogs || [];
+    $('logs').innerHTML = rows.length
+      ? rows.map(function (l) {
+          return '<div class="' + esc(l.level) + '"><span class="t">' + esc(l.time) + '</span>' + esc(l.text) + '</div>';
+        }).join('')
+      : '<div class="muted">暂无日志</div>';
+  }
+
+  // ---------------------------------------------------------------- 连接操作
+  function onConnAction(act, id) {
+    if (act === 'edit-toggle') {
+      state.editing = state.editing === id ? null : id;
+      render();
+      return;
+    }
+    if (act === 'regen-pair') {
+      req('wecom.conn.update', { id: id, regeneratePairing: true }).then(function () { toast('已生成新配对码'); loadState(); }).catch(showErr);
+      return;
+    }
+    if (act === 'reset-owner') {
+      if (!window.confirm('确定解除当前所有者？下一个发消息的人（或使用新配对码的人）会成为新所有者。')) return;
+      req('wecom.conn.update', { id: id, resetOwner: true }).then(function () { toast('已解除所有者'); loadState(); }).catch(showErr);
+      return;
+    }
+    if (act === 'connect') {
+      toast('正在连接…');
+      req('wecom.conn.connect', { id: id }).then(loadState).catch(showErr);
+      return;
+    }
+    if (act === 'disconnect') {
+      req('wecom.conn.disconnect', { id: id }).then(loadState).catch(showErr);
+      return;
+    }
+    if (act === 'test') {
+      toast('正在测试…');
+      req('wecom.conn.test', { id: id }).then(function (r) {
+        toast((r && (r.message || r.error)) || '完成');
+        loadState();
+      }).catch(showErr);
+      return;
+    }
+    if (act === 'delete-cancel') {
+      state.confirmDelete = null;
+      render();
+      return;
+    }
+    if (act === 'delete') {
+      if (state.confirmDelete !== id) {
+        state.confirmDelete = id;
+        render();
+        return;
+      }
+      state.confirmDelete = null;
+      toast('正在删除…');
+      req('wecom.conn.remove', { id: id }).then(function (result) {
+        if (result && result.ok === false) throw new Error(result.error || '删除失败');
+        toast('已删除');
+        return loadState();
+      }).catch(showErr);
+      return;
+    }
+  }
+
+  function saveEdit(id) {
+    var input = {
+      id: id,
+      name: $('e-name-' + id).value,
+      allowedUsers: $('e-allow-' + id).value,
+    };
+    req('wecom.conn.update', input).then(function (r) {
+      if (r && r.ok) { state.editing = null; toast('已保存'); loadState(); return; }
+      $('e-err-' + id).textContent = (r && (r.error || r.errors && r.errors.join('\n'))) || '保存失败';
+    }).catch(showErr);
+  }
+
+  function showErr(e) {
+    toast('操作失败：' + String(e && e.message || e));
+  }
+
+  // ---------------------------------------------------------------- 扫码对话框
+  function openModal(mode) {
+    state.modalOpen = true;
+    state.modalMode = mode;
+    $('qrOverlay').classList.remove('hidden');
+    renderModal();
+  }
+  function closeModal() {
+    stopQrPolling();
+    if (state.qr && state.modalMode !== 'connected') {
+      req('wecom.qr.cancel', { scode: state.qr.scode }).catch(function () {});
+    }
+    state.qr = null;
+    state.modalOpen = false;
+    $('qrOverlay').classList.add('hidden');
+  }
+  function stopQrPolling() {
+    if (state.qrTimer) { clearInterval(state.qrTimer); state.qrTimer = null; }
+  }
+
+  function renderModal() {
+    if (!state.modalOpen) return;
+    var body = $('qrBody');
+    var foot = $('qrFoot');
+    var mode = state.modalMode;
+    var qr = state.qr || {};
+    if (mode === 'qr') {
+      var inactive = qr.status === 'expired' || qr.status === 'cancel' || qr.status === 'error';
+      var loading = !qr.svg || state.qrBusy;
+      var svg = qr.svg ? '<div class="qr-frame' + (inactive ? ' inactive' : '') + '" id="qrFrame">' + qr.svg + '</div>'
+                       : '<div class="qr-frame loading" id="qrFrame"></div>';
+      var html = svg;
+      html += '<p class="lead">用企业微信扫一扫，按提示创建「API 模式智能机器人」。</p>';
+      html += '<div class="status-line" id="qrStatus">' + esc(qr.message || (state.qrBusy ? '正在生成二维码…' : '等待扫码…')) + '</div>';
+      html += '<div class="countdown" id="qrRemain">' + (qr.remainSec != null ? '剩余 ' + fmtRemain(qr.remainSec) : '') + '</div>';
+      if (qr.error) html += '<div class="alert">' + esc(qr.error) + '</div>';
+      html += '<div class="hint">正在绑定 Orca Bot：<b>' + esc(qr.orcaBotName || selectedBotName()) + '</b></div>';
+      body.innerHTML = html;
+
+      var canOpen = Boolean(qr.authUrl) && !inactive;
+      foot.innerHTML =
+        '<button id="qrCancel">取消</button>' +
+        '<span class="spacer"></span>' +
+        (inactive
+          ? '<button id="qrRetry" class="primary">重新生成</button>'
+          : '<button id="qrOpen"' + (canOpen ? '' : ' disabled') + '>在浏览器打开</button>');
+      $('qrCancel').addEventListener('click', closeModal);
+      if ($('qrRetry')) $('qrRetry').addEventListener('click', function () { startQrFlow(); });
+      if ($('qrOpen')) $('qrOpen').addEventListener('click', function () { openExternal(qr.authUrl); });
+      return;
+    }
+
+    if (mode === 'provisioning' || mode === 'connected' || mode === 'failed') {
+      var steps = qr.steps || [];
+      var h = '';
+      if (mode === 'connected') {
+        var conn = qr.connection || {};
+        h += '<div class="success-mark">✓</div>';
+        h += '<p class="lead"><b>已连接</b></p>';
+        h += '<p class="status-line">企业微信助手「' + esc(conn.name || qr.orcaBotName || '') + '」已绑定到 Orca Bot「' + esc(qr.orcaBotName || '') + '」。</p>';
+        h += '<div class="hint">给企业微信里的机器人发条消息试试吧。</div>';
+        body.innerHTML = h;
+        foot.innerHTML = '<span></span><button id="qrDone" class="primary">完成</button>';
+        $('qrDone').addEventListener('click', closeModal);
+        return;
+      }
+      h += '<p class="lead">' + (mode === 'failed' ? '自动配置未完成' : '扫码成功，正在自动完成配置…') + '</p>';
+      h += '<p class="status-line">' + esc(qr.message || '') + '</p>';
+      if (steps.length) {
+        h += '<ul class="steps">';
+        steps.forEach(function (s) {
+          var mark = s.state === 'done' ? '✓' : (s.state === 'error' ? '!' : (s.state === 'running' ? '●' : ''));
+          h += '<li class="' + esc(s.state) + '"><span class="dot">' + mark + '</span><span>' + esc(s.label) + '</span>' +
+               (s.detail ? '<span class="detail">' + esc(s.detail) + '</span>' : '') + '</li>';
+        });
+        h += '</ul>';
+      }
+      if (qr.error) h += '<div class="alert">' + esc(qr.error) + '</div>';
+      body.innerHTML = h;
+      if (mode === 'failed') {
+        foot.innerHTML = '<button id="qrCancel">关闭</button><span class="spacer"></span><button id="qrRetry" class="primary">重新扫码</button>';
+        $('qrCancel').addEventListener('click', closeModal);
+        $('qrRetry').addEventListener('click', function () { startQrFlow(); });
+      } else {
+        foot.innerHTML = '<span class="small muted">请稍候，不要关闭此窗口…</span><span class="spacer"></span><button id="qrCancel" disabled>取消</button>';
+      }
+      return;
+    }
+  }
+
+  function selectedBotId() { return $('botSelect').value; }
+  function selectedBotName() {
+    var id = selectedBotId();
+    var b = (state.bots || []).filter(function (x) { return x.id === id; })[0];
+    return b ? b.name : '';
+  }
+  function openExternal(url) {
+    try {
+      if (window.orca && window.orca.shell && typeof window.orca.shell.openExternal === 'function') {
+        window.orca.shell.openExternal(url).catch(function (e) { toast('无法打开浏览器：' + (e && e.message || e)); });
+      } else {
+        toast('请在企业微信中扫码');
+      }
+    } catch (e) { toast('无法打开浏览器'); }
+  }
+
+  function startQrFlow() {
+    var botId = selectedBotId();
+    if (!botId) { toast('请先选择一个 Orca Bot'); return; }
+    stopQrPolling();
+    state.qr = null;
+    state.qrBusy = true;
+    openModal('qr');
+    req('wecom.qr.start', { orcaBotId: botId }, 60000).then(function (r) {
+      state.qrBusy = false;
+      if (!r || !r.ok) {
+        state.qr = { status: 'error', error: (r && r.error) || '生成二维码失败', message: '生成二维码失败' };
+        renderModal();
+        return;
+      }
+      state.qr = r;
+      renderModal();
+      state.qrTimer = setInterval(pollQrOnce, 1000);
+    }).catch(function (e) {
+      state.qrBusy = false;
+      state.qr = { status: 'error', error: String(e && e.message || e), message: '生成二维码失败' };
+      renderModal();
+    });
+  }
+
+  function pollQrOnce() {
+    if (!state.qr || !state.qr.scode || !state.modalOpen) { stopQrPolling(); return; }
+    req('wecom.qr.poll', { scode: state.qr.scode }).then(function (r) {
+      if (!r || !r.ok) {
+        stopQrPolling();
+        state.qr = { status: 'error', error: (r && r.error) || '扫码会话已失效', message: '扫码会话已失效' };
+        renderModal();
+        return;
+      }
+      state.qr = r;
+      if (r.status === 'provisioning') {
+        stopQrPolling();
+        state.modalMode = 'provisioning';
+        renderModal();
+        state.qrTimer = setInterval(pollQrOnce, 1000);
+        return;
+      }
+      if (r.status === 'connected') {
+        stopQrPolling();
+        state.modalMode = 'connected';
+        renderModal();
+        loadState();
+        return;
+      }
+      if (r.status === 'error' || r.status === 'expired' || r.status === 'cancel') {
+        stopQrPolling();
+        if (r.status === 'error') state.modalMode = 'failed';
+        renderModal();
+        return;
+      }
+      renderModal();
+    }).catch(function () { /* 下一拍重试 */ });
+  }
+
+  // ---------------------------------------------------------------- 手动绑定
+  function saveManual() {
+    var botId = selectedBotId();
+    if (!botId) { toast('请先选择一个 Orca Bot'); return; }
+    var input = {
+      orcaBotId: botId,
+      name: $('mName').value,
+      botId: $('mBotId').value,
+      secret: $('mSecret').value,
+    };
+    $('manualErr').textContent = '';
+    $('btnManualSave').disabled = true;
+    $('btnManualSave').textContent = '正在配置…';
+    req('wecom.bind.manual', input, 120000).then(function (r) {
+      $('btnManualSave').disabled = false;
+      $('btnManualSave').textContent = '添加并连接';
+      if (r && r.ok) {
+        $('mName').value = ''; $('mBotId').value = ''; $('mSecret').value = '';
+        toast('已添加并开始连接');
+        loadState();
+        return;
+      }
+      $('manualErr').textContent = (r && (r.error || (r.errors || []).join('\n'))) || '添加失败';
+    }).catch(function (e) {
+      $('btnManualSave').disabled = false;
+      $('btnManualSave').textContent = '添加并连接';
+      $('manualErr').textContent = String(e && e.message || e);
+    });
+  }
+
+  // ---------------------------------------------------------------- 绑定
+  $('btnRefresh').addEventListener('click', function () {
+    $('btnRefresh').disabled = true;
+    req('wecom.settings.reload').catch(function () { /* ignore */ }).then(function () {
+      toast('已刷新');
+      $('btnRefresh').disabled = false;
+      loadBots();
+      loadState();
+    });
+  });
+  $('btnDiagnostics').addEventListener('click', function () {
+    req('wecom.diagnostics').then(function (r) {
+      if (r && r.json) copy(r.json, '脱敏诊断信息');
+    }).catch(showErr);
+  });
+  $('btnLogs').addEventListener('click', function () { loadLogs().then(renderLogs); });
+  $('btnQrStart').addEventListener('click', startQrFlow);
+  $('qrCloseX').addEventListener('click', closeModal);
+  $('btnManualSave').addEventListener('click', saveManual);
+  $('autoReconnect').addEventListener('change', function (e) {
+    var v = e.target.checked;
+    req('wecom.settings.setAutoConnect', { value: v }).then(function () {
+      toast('已保存自动重连设置');
+    }).catch(function () {
+      toast('切换失败；可到 Orca 设置 → 插件 → 企业微信连接器修改 autoConnect');
+      e.target.checked = !v;
+    });
+  });
+
+  if (!demo && typeof plugin.on === 'function') {
+    try {
+      plugin.on('wecom.status', function () {
+        clearTimeout(loadState._t);
+        loadState._t = setTimeout(loadState, 150);
+      });
+    } catch (e) { /* ignore */ }
+  }
+
+  // ---------------------------------------------------------------- demo 数据（无宿主时预览）
+  function demoData(name) {
+    if (name === 'wecom.logs') {
+      return { logs: [
+        { time: '10:00:01', level: 'info', text: '[研发助手] 已连接企微长连接网关（机器人 wxyz…）' },
+        { time: '10:00:12', level: 'info', text: '[研发助手] 入队 req_1a2b3c… · single:zhangsan · 排队 0' }
+      ] };
+    }
+    if (name === 'wecom.bots') {
+      return { ok: true, bots: [{ id: 'b1', name: 'Coder', agent: 'claude', boundCount: 1 }] };
+    }
+    if (name === 'wecom.qr.start' || name === 'wecom.qr.poll') {
+      return { ok: true, scode: 'demo', authUrl: 'https://example.com/', status: 'init', message: '等待扫码…（预览模式）', remainSec: 300, steps: [], orcaBotName: 'Coder',
+        svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#fff"/><rect x="1" y="1" width="8" height="8" fill="none" stroke="#000"/></svg>' };
+    }
+    if (name === 'wecom.state') {
+      return {
+        version: '1.0.4', statusText: '运行中 · 已连接 1 个', online: 1, total: 2, queuedTotal: 1, inflightTotal: 0,
+        callbackPort: 51234, mcpPath: '~/.orca-wecom-connector/mcp-bridge.mjs',
+        settings: { requestTimeoutSec: 900, queueConcurrency: 1, autoConnect: true },
+        connections: [
+          { id: 'c_demo1', name: 'Coder', botIdMasked: 'wxyz…abcd', orcaBotName: 'Coder', hasWebhook: true, status: 'online', statusLabel: '在线', detail: '', queue: 0, inflight: 0, ownerName: '张三', ownerUserId: 'zh***an', allowedUsers: [], automationIdMasked: 'bb6f65…68a8', webhookHint: 'https://…/', lastActivityText: '10:00:12' },
+          { id: 'c_demo2', name: 'Ops', botIdMasked: 'mnop…efgh', orcaBotName: 'Ops', hasWebhook: true, status: 'auth_failed', statusLabel: '认证失败', detail: '40001 secret 无效', queue: 1, inflight: 0, ownerName: '李四', ownerUserId: 'li***si', allowedUsers: [], automationIdMasked: '—', webhookHint: 'https://…/', lastActivityText: '—' }
+        ]
+      };
+    }
+    return { ok: true };
+  }
+
+  loadBots();
+  loadState();
+})();
+</script>

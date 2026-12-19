@@ -1,0 +1,133 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "wecom-connector",
+  "name": "WeCom Connector",
+  "version": "1.0.4",
+  "description": "Connect Orca Bots to WeCom API-mode smart bots through the official long-lived WebSocket, with QR onboarding, streaming replies, file transfer, and interactive prompts.",
+  "author": {
+    "name": "Dingchang-Wang",
+    "url": "https://github.com/Dingchang-Wang"
+  },
+  "repository": "https://github.com/Dingchang-Wang/wecomm_orca_bridge",
+  "license": "Apache-2.0",
+  "execution": "trusted-worker",
+  "main": "main.mjs",
+  "pluginApi": 1,
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "contributes": {
+    "panels": [
+      {
+        "id": "connectors",
+        "title": "企业微信",
+        "icon": "bot",
+        "entry": "panel/index.html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "wecom.status",
+        "title": "企业微信: 显示状态"
+      },
+      {
+        "id": "wecom.connect",
+        "title": "企业微信: 连接所有已绑定机器人"
+      },
+      {
+        "id": "wecom.disconnect",
+        "title": "企业微信: 断开所有连接"
+      },
+      {
+        "id": "wecom.diagnostics",
+        "title": "企业微信: 导出脱敏诊断信息"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "wecom-status",
+        "text": "企业微信: 离线",
+        "icon": "bot",
+        "tone": "neutral",
+        "tooltip": "企业微信连接器：点击打开面板",
+        "command": "wecom.status"
+      }
+    ],
+    "settings": [
+      {
+        "key": "gatewayUrl",
+        "title": "长连接网关地址",
+        "description": "私有部署企业的长连接地址；留空使用默认 wss://openws.work.weixin.qq.com。必须以 ws:// 或 wss:// 开头。",
+        "type": "string",
+        "default": "",
+        "placeholder": "wss://openws.work.weixin.qq.com"
+      },
+      {
+        "key": "callbackPort",
+        "title": "本地回调端口",
+        "description": "Bot 回传使用的 127.0.0.1 端口，0 表示由系统分配。改动后重启插件 worker 生效。",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 65535
+      },
+      {
+        "key": "requestTimeoutSec",
+        "title": "单条请求超时（秒）",
+        "description": "派发给 Orca Bot 后，超过该时长仍未回传则回复超时并继续下一条。（企微流式消息要求 10 分钟内结束，默认 9 分钟）",
+        "type": "integer",
+        "default": 540,
+        "minimum": 60,
+        "maximum": 3600
+      },
+      {
+        "key": "askTimeoutSec",
+        "title": "提问等待超时（秒）",
+        "description": "Bot 通过 wecom_ask 向用户提问后，等待回复的最长时间。",
+        "type": "integer",
+        "default": 300,
+        "minimum": 30,
+        "maximum": 3600
+      },
+      {
+        "key": "queueConcurrency",
+        "title": "每条连接的在途并发",
+        "description": "同一条企业微信连接同一时刻最多派发给 Orca Bot 的请求数（同一会话始终串行，不同会话可并行）。默认 3。",
+        "type": "integer",
+        "default": 3,
+        "minimum": 1,
+        "maximum": 3
+      },
+      {
+        "key": "pushProgress",
+        "title": "把进度推到企微",
+        "description": "开启后，Bot 调用 wecom_report_progress 会把进度实时更新到企微消息。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "autoConnect",
+        "title": "启动时自动连接",
+        "description": "插件 worker 启动后自动连接所有已保存凭证的连接。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "groupWelcome",
+        "title": "进群欢迎语",
+        "description": "用户在群聊里首次进入会话时自动回复的欢迎语，留空则不发。必须 5 秒内发出。",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "placeholder": "你好，我是 Orca Bot 助手，直接发文本即可。"
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "secrets:own" },
+    { "kind": "settings:own" },
+    { "kind": "notifications:show" }
+  ]
+}
