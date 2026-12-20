@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Bridge } from '../main.mjs';
-import { makeFakeOrca, FakeSocket, waitFor } from './helpers.mjs';
+import { makeFakeOrca, FakeSocket, waitFor, pairOwner } from './helpers.mjs';
 import { makeSteps } from '../lib/provision.mjs';
 
 function qrPayload(botId = 'wb-123456', secret = 'wsecret-123456') {
@@ -50,7 +50,7 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
       provisionCalls.push(input);
       const steps = makeSteps().map((s) => ({ ...s, state: 'done', detail: 'ok' }));
       input.onStep?.(steps);
-      return { automationId: 'auto-1', hookId: 'wh_1', webhookUrl: 'https://hooks.example/secret-key-xyz', toolName: 'wecom-connector', steps };
+      return { automationId: 'auto-' + provisionCalls.length, hookId: 'wh_' + provisionCalls.length, webhookUrl: 'https://hooks.example/secret-key-xyz', toolName: 'wecom-connector', steps };
     },
   });
 
@@ -73,6 +73,8 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
     assert.equal(connected.connection.name, 'Coder');
     assert.equal(provisionCalls.length, 1);
     assert.equal(provisionCalls[0].bot.id, 'b1');
+    assert.equal(provisionCalls[0].bot.agent, 'claude');
+    assert.match(connected.connection.pairingCode, /^\d{6}$/);
     assert.equal(bridge.conns.size, 1);
 
     const rt = bridge.conns.get(connected.connection.id);
@@ -82,9 +84,10 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
     assert.equal(orca._secrets.get('wecom.botSecret.' + rt.meta.id), 'wsecret-123456');
     assert.equal(orca._secrets.get('wecom.webhookUrl.' + rt.meta.id), 'https://hooks.example/secret-key-xyz');
     await waitFor(() => rt.conn?.online);
+    await pairOwner(bridge, rt);
     const sock = FakeSocket.instances.at(-1);
 
-    // 3) 入站消息 → 派发 webhook，自动认领 owner，流式回执
+    // 3) 入站消息 → 派发 webhook，私聊配对后，流式回执
     await bridge.onCallback(rt, 'message', {
       msgid: 'm1', chattype: 'single', from: { userid: 'u1', name: 'Alice' }, msgtype: 'text', text: { content: 'hello' },
     }, { req_id: 'cb-1' });

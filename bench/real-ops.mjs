@@ -4,7 +4,8 @@
 
 import * as cliMod from '../lib/orca-cli.mjs';
 import { callRuntimeRpc } from '../lib/orca-rpc.mjs';
-import { provisionConnection } from '../lib/provision.mjs';
+import { provisionConnection, buildMcpCommand, MCP_TOOL_NAME } from '../lib/provision.mjs';
+import { mcpBridgePath } from '../lib/runtime.mjs';
 
 const args = process.argv.slice(2);
 const withProvision = args.includes('--provision');
@@ -47,38 +48,44 @@ async function main() {
     const api = cliMod.createOrcaApi({ cli, rpcCall: callRuntimeRpc, raw: cliMod });
     const tempName = `性能自检-${Date.now().toString(36)}`;
     let autoId = null;
-    const beforeTools = await api.listBotTools(cli, bot.id).catch(() => ({ own: [] }));
-    const toolExisted = (beforeTools.own || []).some((t) => t.name === 'wecom-connector');
+    const mcpPath = mcpBridgePath();
+    let createdTool = false;
+    const benchmarkApi = {
+      ...api,
+      async addBotTool(...args) {
+        const result = await api.addBotTool(...args);
+        createdTool = true;
+        return result;
+      },
+    };
     try {
       const t0 = performance.now();
       const res = await provisionConnection({
         cli,
         rpcCall: callRuntimeRpc,
-        mcpPath: 'C:/Users/dingc/.orca-wecom-connector/mcp-bridge.mjs',
+        mcpPath,
         bot,
         connectionName: tempName,
-        cliApi: api,
+        cliApi: benchmarkApi,
         onStep: () => {},
       });
       const ms = performance.now() - t0;
-      autoId = res.automationId;
+      autoId = res.reusedAutomation ? null : res.automationId;
       console.log(`RPC provision (end-to-end)         ${ms.toFixed(1).padStart(7)} ms   steps: ${res.steps.map((s) => `${s.id}:${s.state}`).join(',')}`);
     } catch (err) {
       console.error('provision failed:', err.message);
       if (err.steps) console.error(JSON.stringify(err.steps));
     } finally {
       try {
-        if (autoId) {
-          await cliMod.removeAutomation(cli, autoId);
-        } else {
-          const all = await cliMod.listAutomations(cli);
-          for (const a of all.filter((x) => x.name === `企业微信 · ${tempName}`)) await cliMod.removeAutomation(cli, a.id);
-        }
+        if (autoId) await cliMod.removeAutomation(cli, autoId);
       } catch (err) { console.error('cleanup automation failed:', err.message); }
       try {
-        if (!toolExisted) {
-          const tools = await cliMod.listBotTools(cli, bot.id);
-          if (tools.own.some((t) => t.name === 'wecom-connector')) await cliMod.removeBotTool(cli, bot.id, 'wecom-connector');
+        if (createdTool) {
+          const tools = await api.listBotTools(cli, bot.id);
+          const tool = tools.own.find((t) => t.name === MCP_TOOL_NAME);
+          if (tool && !tool.remote && [buildMcpCommand(mcpPath), 'node ' + mcpPath].includes(tool.detail)) {
+            await cliMod.removeBotTool(cli, bot.id, MCP_TOOL_NAME);
+          }
         }
       } catch (err) { console.error('cleanup tool failed:', err.message); }
     }

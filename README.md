@@ -1,158 +1,138 @@
 # WeCom Connector for Orca
 
-企业微信智能机器人与 Orca Bot 之间的双向连接插件。
-
-WeCom Connector 通过企业微信官方 API 模式智能机器人长连接，把企业微信消息交给指定的 Orca Bot 处理，并将流式进度、提问卡片、文件和最终结果返回到原会话。
+通过企业微信智能机器人，直接在私聊或群聊里使用 Orca Bot。发一份文件、引用一条消息或提出问题，在原会话查看进度、补充信息并接收结果。
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Orca](https://img.shields.io/badge/Orca-%3E%3D1.4.248-6f42c1.svg)](https://orca.dev/)
 
-## 功能
+![在 Orca 侧边栏管理企业微信连接、查看队列并完成私聊配对](docs/images/panel.png)
 
-- **扫码绑定**。在插件面板中生成企业微信授权二维码，二维码在本地生成，不经过第三方二维码服务。
-- **自动配置 Orca**。选择 Bot 后自动注册 MCP 工具、创建 `webhook.call` 自动化，并获取 Webhook 地址。
-- **长连接收发**。使用企业微信 API 模式智能机器人官方 WebSocket 长连接，不需要公网回调地址。
-- **流式回复**。将 Orca Bot 的进度和最终结果实时回传到企业微信，支持停止任务。
-- **交互式提问**。`wecom_ask` 会生成按钮卡片，用户选择后继续当前处理流程。
-- **文件和图片**。支持入站媒体解密、出站文件发送、长回复附件化和安全路径校验。
-- **多连接管理**。每个企业微信机器人可以绑定到一个 Orca Bot，面板集中管理连接状态、日志和诊断信息。
-- **权限控制**。首位发言者自动成为所有者，也可以使用配对码和允许名单管理提问权限。
-- **可靠性保护**。消息去重、FIFO 队列、会话历史、断线重连、失败重试和插件重启恢复均已内置。
+## 开始使用
 
-## 工作方式
+需要已登录的 Orca 桌面版（1.4.248 或更高版本）、可用的 Orca Cloud Webhooks、Node.js 和创建企业微信 API 模式智能机器人的权限。插件会查找本机 Orca CLI，必要时可用 `ORCA_CLI_PATH` 指定位置。电脑需要保持在线，无需部署公网回调服务。
+
+在 Orca 的 **Settings → Plugins** 中搜索 **WeCom Connector**。如果社区目录尚未收录，可以通过 Git URL 安装已发布的版本。
+
+```text
+https://github.com/Dingchang-Wang/wecomm_orca_bridge#v1.1.0
+```
+
+[v1.1.0 发布说明](docs/releases/v1.1.0.md) · [社区收录状态](https://orca.dev/plugins/dingchang-wang/wecomm_orca_bridge) · [功能对照与验收指南](docs/feishu-parity.md)
+
+### 绑定与配对
+
+1. 打开 **企业微信** 面板，选中要使用的 Orca Bot，点击 **扫码绑定**。已有机器人可展开 **手动填写 BotID / Secret**。
+2. 用企业微信扫码并确认。面板会依次注册 MCP 工具、配置自动化、获取 Webhook，并等待企微长连接认证。
+3. 看到 **在线** 后，点击 **复制指令**，在机器人**私聊**中发送 `pair 六位数字`。等机器人确认配对，再发送第一条任务。
+4. 需要协作时，点连接旁的 **编辑**，按成员或群聊授权。建议先用不含敏感信息的私聊任务验证收发。
+
+![扫码绑定预览，二维码仅包含演示文本](docs/images/qr-flow.png)
+
+配对码一小时内有效，成功后即失效。插件重启或机器人收到群里误发的有效指令后，请以面板里的新码为准。每条连接每小时最多生成三次。任何拿到有效指令的人都可能认领尚未配对的机器人，请勿分享配对码或截屏。
+
+## 谁可以操作
+
+| 身份 | 提问与任务操作 | Orca 审批和原生问答 |
+| --- | --- | --- |
+| 已配对的所有者 | 私聊或群内 @ 提问，回答追问，停止任务 | 可处理自己发起的任务 |
+| 单独邀请的成员 | 私聊或群内 @ 提问，回答追问，停止任务 | 新连接默认可处理自己的任务，可改为仅指定成员 |
+| 只通过群聊获得授权的成员 | 在该群 @ 提问 | 群授权不包含回答追问、停止任务或审批权限 |
+
+![在连接设置中分别管理成员、群聊与私聊审批](docs/images/permissions.png)
+
+新连接配对后自动开启 **通过私聊接收 Orca 审批和问题**。在 **编辑** 中取消 **允许所有单独邀请的成员审批自己的任务**，就能指定成员。名单留空时仅所有者可以审批。也可以关闭私聊审批。
+
+**请仅邀请可信成员。** 审批可能允许 Bot 在你的电脑上执行操作，也可能创建长期有效的规则。群聊任务只在群里显示提醒，完整详情私聊发给具备权限的发起人。Bot 的普通追问 `wecom_ask` 不会授予工具权限。
+
+### 从 v1.0.5 升级
+
+原有所有者、成员、群聊和 Webhook 保留。先核对所有者，在 **编辑 → 验证所有者** 中完成私聊配对。验证后所有者可接收审批，旧成员不会自动获得审批权。如需更换所有者，**解除所有者** 会停止接收当前任务、清空授权，等待重新配对。
+
+建议在连接空闲时选择 **切换到本机读取**。插件核对自动化归属和旧版默认提示词后更新配置，保留 Webhook 和触发规则。若已改过提示词，插件会保留你的配置。[查看升级说明](docs/releases/v1.1.0.md)
+
+## 在企微里处理审批和问题
+
+Orca 提供哪些操作，插件就展示哪些操作。可以选择允许一次、仅本会话、长期允许、拒绝或停止，具体选项取决于当前 Bot 和工具。长命令、计划、网页地址、规则及选项预览会随文字或同编号的 `.txt` 附件发送。请先核对完整内容，再选择操作。
+
+单选可点按钮，多选可勾选提交。多道题会逐题显示，答完后整组提交。卡片未返回勾选结果或选项太多时，按消息提示回复编号。只有一道当前私聊问题时也可以直接回复序号、文字、语音转写或题目允许的附件。
+
+| 需要做什么 | 私聊回复示例 |
+| --- | --- |
+| 选择审批第 2 项 | `审批 a1b2c3d4 2` |
+| 拒绝本次并说明原因 | `拒绝 a1b2c3d4 请先给出变更范围` |
+| 选择第 1 和第 3 项 | `回答 a1b2c3d4 1,3` |
+| 多选并补充说明 | `回答 a1b2c3d4 1,3 + 也要导出 PDF` |
+| 自由填写 | `填写 a1b2c3d4 下周三交付` |
+| 引用一份文件回答 | 引用文件后发送 `附件 a1b2c3d4` |
+| 跳过、留空或从头重答 | `跳过 a1b2c3d4`、`留空 a1b2c3d4` 或 `重答 a1b2c3d4` |
+
+将示例编号替换成当前消息中的八位编号，按该题提示使用。每步都有新编号。普通聊天里的“同意”或数字不会触发审批。题目更新、权限撤销、任务结束后，旧操作失效。插件无法确认原始任务或取得完整详情时，会提示在 Orca 中处理。
+
+## 对话体验
+
+- **跟进任务**。同一会话按顺序处理，不同会话可并行。下载附件前先发回执，长任务持续更新进度。点 **停止** 后，插件会请求 Orca 中止对应的对话轮次。如果只显示 **已停止接收**，请在 Orca 检查后台任务。已执行的操作无法撤回。
+- **补充信息**。Bot 追问支持单选、多选、文字和附件。群里请 @ 机器人，可以引用原消息。新连接按会话保留最近 16 轮历史，共享约 3.2 万字符的上下文预算。
+- **收发文件**。同一条入站消息的附件共享 200 MiB 本机预算。发送文件每个最多 20 MiB，超过 10 MiB 的图片改发文件。超过流式回复预算的长文优先发送 `reply.md` 和预览，附件无法发送时改为分段文字。
+- **备用答复**。在本机读取模式下，如果 Bot 漏调完成工具，插件会检查对应自动化的最终文本。只回传来源明确、内容完整且通过敏感信息检查的答复。无法确认时请到 Orca 查看结果。
+- **断线恢复**。自动重连后继续处理队列，重启时恢复已保存的请求与待发送结果。遇到网络中断且未收到确认时，重试可能产生重复消息。已开始的自动化不会因插件重启而被主动重复派发。
+
+[查看与 Orca 原生飞书连接器的逐项对照和验收步骤](docs/feishu-parity.md)
+
+## 数据流与隐私
 
 ```mermaid
 flowchart LR
-    U[企业微信用户] <--> |官方 WebSocket 长连接| W[WeCom Connector worker]
-    W --> |webhook.call 自动化| B[Orca Bot]
-    B --> |本地 MCP 回调| W
+    U[企业微信] <-->|WebSocket| W[本机插件]
+    W -->|请求编号| H[Orca Cloud Webhook]
+    H -->|触发自动化| B[Orca Bot]
+    B <-->|本机 MCP 读请求、回传结果| W
 ```
 
-所有消息收发都由本机插件 worker 负责。插件不修改 Orca 源码，连接配置和凭证保存在 Orca 插件自己的加密存储中。
-## Screenshots
+新建连接只把随机请求编号放进 Webhook 正文。Orca Bot 通过 `wecom_read_request` 在本机读取消息、引用、附件路径和近期会话历史。旧模式会把这些信息直接放入 Webhook。尚未切换的旧连接仍可使用共享发送目录，无法发送本机读取模式下其他任务专属目录中的文件。两种模式都依赖 Orca Cloud 触发自动化，Bot 和模型服务仍会按你的配置处理内容。
 
-The plugin manifest includes a cover image and two panel screenshots. They use sanitized demo data and contain no Bot Secret, webhook URL, or personal account information.
+插件通过 `trusted-worker` 在本机运行 Node.js 进程，具备文件和网络访问能力。Bot Secret 和 Webhook URL 使用 Orca 插件密钥存储。消息、队列、历史与文件属于本地业务数据，应按敏感内容保护。请勿公开运行目录或把它提交到版本库。
 
-![WeCom Connector panel](docs/images/panel.png)
+- 本地 MCP 回调只监听 `127.0.0.1`，使用访问令牌。默认运行目录为 `~/.orca-wecom-connector`。
+- 本机读取模式按请求分隔发送目录。仅允许发送本次请求的入站附件或对应 `outbox` 中的文件。
+- 入站附件默认保留 7 天，发送文件默认保留 3 天。两类目录分别按 200 MiB 预算清理，活动任务引用的文件受保护。
+- 遇到问题可在面板查看最近日志或点击 **诊断** 复制脱敏信息。分享前请核对内容，不要附上配对码、Secret 或 Webhook 地址。
 
-![QR binding flow](docs/images/qr-flow.png)
+## 设置
 
+在 **Settings → Plugins → WeCom Connector** 中调整。
 
-## 安装
-
-### 从 Orca 社区目录安装
-
-1. 打开 Orca 的 **Settings → Plugins**。
-2. 搜索 **WeCom Connector**。
-3. 查看插件请求的权限，确认后安装。
-
-社区目录索引完成前，也可以从固定版本的 Git URL 安装：
-
-```text
-https://github.com/Dingchang-Wang/wecomm_orca_bridge#v1.0.5
-```
-
-### 本地开发加载
-
-在仓库根目录运行：
-
-```sh
-orca plugin validate .
-orca plugin test .
-orca plugin dev load .
-```
-
-首次加载时 Orca 会要求批准插件权限。打开面板可以使用：
-
-```sh
-orca plugin open local.wecom-connector --panel connectors
-```
-
-## 使用
-
-### 前置条件
-
-- Orca 1.4.248 或更高版本。
-- 已登录 Orca 账号。自动创建 `webhook.call` 自动化需要 Orca Cloud webhooks。
-- 企业微信客户端和 API 模式智能机器人权限。
-- 本机可执行 Orca CLI。插件会自动定位 Orca 安装目录中的 CLI，也支持 `ORCA_CLI_PATH`。
-
-### 第一次连接
-
-1. 打开 **WeCom Connector** 面板并选择目标 Orca Bot。
-2. 点击 **扫码绑定**，使用企业微信扫描二维码并完成机器人创建。
-3. 等待面板完成工具注册、自动化创建和 Webhook 配置。
-4. 连接状态变为在线后，向企业微信机器人发送消息。
-5. 在连接卡片中修改连接名称、允许提问用户和其他选项。
-
-面板也支持手动填写 Bot ID 和 Secret。手动配置仍然会自动完成 Orca 工具和自动化设置。
-
-## 配置
-
-在 **Orca Settings → Plugins → WeCom Connector** 中修改以下选项。
-
-| 设置 | 默认值 | 说明 |
+| 设置 | 默认值 | 用途 |
 | --- | --- | --- |
-| `gatewayUrl` | 空 | 企业微信长连接网关。留空使用 `wss://openws.work.weixin.qq.com`。 |
-| `callbackPort` | `0` | 本地 MCP 回调端口。`0` 表示由系统分配。 |
-| `requestTimeoutSec` | `540` | 单条请求的最大处理时间，单位为秒。 |
-| `askTimeoutSec` | `300` | `wecom_ask` 等待用户回答的最长时间，单位为秒。 |
-| `queueConcurrency` | `3` | 每条连接的在途请求数，范围为 `1–3`。同一会话始终串行。 |
-| `pushProgress` | `true` | 是否把进度更新推送到企业微信。 |
-| `autoConnect` | `true` | worker 启动后是否自动连接已保存的机器人。 |
-| `groupWelcome` | 空 | 用户首次进入群聊会话时发送的欢迎语。 |
+| `gatewayUrl` | 空 | 使用 `wss://openws.work.weixin.qq.com`，私有部署可指定网关 |
+| `callbackPort` | `0` | 由系统分配本机端口，更改后重启插件 |
+| `requestTimeoutSec` | `540` | 任务无进展时复核执行状态，范围 60 至 86,400 秒 |
+| `askTimeoutSec` | `300` | 等待普通追问回复的时限，范围 30 至 86,400 秒 |
+| `queueConcurrency` | `3` | 每条连接可并行处理的会话数，最小为 1，同一会话始终串行 |
+| `pushProgress` | `true` | 向企微反馈任务进度 |
+| `autoConnect` | `true` | 插件启动时自动连接 |
+| `groupWelcome` | 空 | 收到当天首次进入私聊的 `enter_chat` 事件时发送欢迎语，空值表示关闭 |
 
-## 安全与隐私
+## 本地开发
 
-- 插件使用 `trusted-worker` 运行模式。它会在 Orca 主机上启动独立 Node.js 进程，因此需要用户明确批准本机进程、文件和网络访问权限。
-- Bot Secret 和 Webhook URL 只写入 Orca 插件自己的加密 secrets 存储。
-- 日志、面板和诊断导出会隐藏 Secret、Webhook URL 和消息敏感字段。
-- 出站文件仅允许来自插件 attachments 和 outbox 目录，并进行 realpath 校验，防止符号链接越界。
-- 插件不包含遥测、广告或第三方用户行为跟踪。
-
-## 当前平台约束
-
-- 企业微信 API 模式智能机器人不提供 Orca 原生审批流的完整映射。需要交互时由 Bot Agent 主动调用 `wecom_ask`。
-- 每条消息以新的 `webhook.call` 自动化运行，连续消息的上下文由插件维护的 `history` 字段提供。
-- 企业微信对流式消息时长、消息频率、媒体大小和 Markdown 语法有平台限制。
-- 插件重启时，已经派发但尚未回传的请求可能需要用户重新发送。
-
-## 开发与测试
+项目使用 Node.js 内置模块，无需安装 npm 依赖。以下命令在仓库根目录运行。
 
 ```sh
 node --test tests/*.test.mjs
 orca plugin validate .
 orca plugin test .
-```
-
-性能基准：
-
-```sh
 node bench/perf.mjs 300
 node bench/perf.mjs 100 --slow-ack=100
-node bench/real-ops.mjs 3
 ```
 
-当前测试覆盖二维码协议、连接状态机、消息队列、会话历史、自动配置、Webhook 重试、媒体解密、文件发送、交互卡片、Stop、MCP stdio 和完整 Bridge 流程。
+在 Orca 开发环境中加载当前源码并打开面板。首次加载时请核对插件权限。避免让两个实例同时使用同一机器人。
 
-## 项目结构
-
-```text
-orca-plugin.json       Orca 插件清单
-main.mjs               插件 worker 入口
-lib/                   WebSocket、队列、历史、媒体、自动配置和运行时模块
-scripts/mcp-bridge.mjs MCP stdio 工具桥
-panel/index.html       Orca 侧边栏面板
-tests/                 单元测试和集成测试
-bench/                 性能基准脚本
-LICENSE                Apache-2.0 许可证
+```sh
+orca plugin dev load .
+orca plugin open local.wecom-connector --panel connectors
 ```
 
-## 第三方声明
-
-- `lib/qrcode.mjs` 包含 [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 的 MIT 许可代码，并保留上游版权声明。
-- 其余运行时依赖使用 Node.js 内置模块，项目不需要安装 npm 依赖。
+`main.mjs` 负责插件生命周期与消息路由，`lib/` 提供企微协议、队列和 Orca 适配，`scripts/mcp-bridge.mjs` 实现本机 MCP 工具，`panel/index.html` 提供侧边栏。
 
 ## 许可证
 
-本项目使用 [Apache License 2.0](LICENSE)。
+本项目采用 [Apache License 2.0](LICENSE)。`lib/qrcode.mjs` 包含 [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 的 MIT 许可代码，保留上游版权声明。文档和插件展示页中的截图使用模拟数据。

@@ -6,40 +6,44 @@
 //
 // 架构：
 //   入站企微消息 → 去重 → 权限（owner / 白名单）→ 待回答问题 → 文本校验 → 入队 → 流式回执 →
-//   FIFO 派发（每条连接串行，默认在途 1）→ POST Orca Bot 的 webhook.call 自动化 →
+//   FIFO 派发（同一会话串行，不同会话默认并发 3）→ POST Orca Bot 的 webhook.call 自动化 →
 //   Bot 通过 MCP（scripts/mcp-bridge.mjs）回调本地 HTTP → 结果回到企微。
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promises as fs } from 'node:fs';
-import { randomInt } from 'node:crypto';
+import { Pairing, newPairingCode } from './lib/pairing.mjs';
+export { newPairingCode };
 
+import { lookupRun, isRunningTurn, cancelRun, finalRunReply, readPrompt, submitPrompt, waitingKey } from './lib/orca-runs.mjs';
 import { LogRing } from './lib/log.mjs';
+import { queueSnapshot, recentEntries, QueueStore } from './lib/persistence.mjs';
 import { Queue } from './lib/queue.mjs';
 import { WeComConn, CONN_STATUS, statusLabel, GATEWAY_DEFAULT } from './lib/wecom-connection.mjs';
 import { postToBotWebhook, buildDispatchPayload, describeDispatchResult } from './lib/webhook.mjs';
 import { startCallbackServer } from './lib/callback-server.mjs';
 import { writeRuntimeDescriptor, removeRuntimeDescriptor, installMcpBridge, mcpBridgePath, runtimeDir } from './lib/runtime.mjs';
 import { requestQrCode, pollQrCode, QR_TTL_MS, QR_POLL_INTERVAL_MS } from './lib/qr.mjs';
-import { appendRound, buildHistory, normalizeRounds } from './lib/history.mjs';
+import { appendRound, buildHistory, normalizeRounds, LEGACY_HISTORY } from './lib/history.mjs';
 import { qrToSvg } from './lib/qrcode.mjs';
 import {
   maskId, maskUrl, redact, formatError, newConnectionId, jsonSafe, isoNow,
-  splitList, clampInt, clockText,
+  splitList, splitText, clampInt, clockText, WECOM_STREAM_MAX_BYTES,
 } from './lib/util.mjs';
 import {
-  provisionConnection, makeSteps, snapshotSteps, buildAutomationName, MCP_TOOL_NAME,
-  AUTO_PROMPT, TRIGGER_SPEC, TRIGGER_PICK,
+  provisionConnection, makeSteps, snapshotSteps, MCP_TOOL_NAME,
+  upgradeRequestMode,
 } from './lib/provision.mjs';
 import * as cliApiDefault from './lib/orca-cli.mjs';
-import { callRuntimeRpc, defaultUserDataPath } from './lib/orca-rpc.mjs';
+import { callRuntimeRpc } from './lib/orca-rpc.mjs';
 import {
   mediaPartsOf, saveInboundAttachments, sniffFileType, isImageName, sanitizeFileName,
-  MAX_INBOUND_ATTACHMENTS, MAX_OUTBOUND_FILE_BYTES, MAX_IMAGE_BYTES, STREAM_SAFE_MS,
+  MAX_OUTBOUND_FILE_BYTES, MAX_IMAGE_BYTES, STREAM_SAFE_MS,
 } from './lib/media.mjs';
-import { buildAskCard, buildResultCard, buildStopCard, newTaskId } from './lib/cards.mjs';
+import { promptStep, promptCommand, stepChoice } from './lib/prompt-session.mjs';
+import { fitsAskCard, buildAskCard, buildVoteCard, cardChoices, numberedChoices, buildResultCard, buildStopCard, newTaskId } from './lib/cards.mjs';
 
-export const PLUGIN_VERSION = '1.0.5';
+export const PLUGIN_VERSION = '1.1.0';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -66,12 +70,8 @@ export const TEST_TOMBSTONE_TTL_MS = 10 * 60 * 1000;
 export const QR_CREDENTIAL_TTL_MS = 10 * 60 * 1000;
 export const UNKNOWN_REQUEST = { ok: false, status: 404, error: 'unknown or expired request_id' };
 export const TEXT_ONLY_REPLY = '该消息类型暂不支持，请发送文字、图片或文件。';
-export const MAX_ANSWER_CHARS = 16000;
-/** 流式 content 上限 20480 字节（留安全余量）；超过则改走 reply.md 附件，避免静默截断。 */
-export const MAX_STREAM_BYTES = 19000;
+export const MAX_STREAM_BYTES = WECOM_STREAM_MAX_BYTES;
 export const MAX_SEEN_PEOPLE = 50;
-export const MAX_CONTEXT_LINES = 20;
-export const MAX_CONTEXT_CHATS = 200;
 export const MAX_TRACKED_CHATS = 200;
 export const CHAT_SEND_LIMIT = 28;
 export const HOUR_SEND_LIMIT = 950;
@@ -108,9 +108,9 @@ export function normalizeSettings(raw = {}) {
       return gatewayUrlProblem(v) ? '' : v;
     })(),
     callbackPort: clampInt(s.callbackPort, 0, 65535, SETTING_DEFAULTS.callbackPort),
-    requestTimeoutSec: clampInt(s.requestTimeoutSec, 60, 3600, SETTING_DEFAULTS.requestTimeoutSec),
-    askTimeoutSec: clampInt(s.askTimeoutSec, 30, 3600, SETTING_DEFAULTS.askTimeoutSec),
-    queueConcurrency: clampInt(s.queueConcurrency, 1, 3, SETTING_DEFAULTS.queueConcurrency),
+    requestTimeoutSec: clampInt(s.requestTimeoutSec, 60, 86400, SETTING_DEFAULTS.requestTimeoutSec),
+    askTimeoutSec: clampInt(s.askTimeoutSec, 30, 86400, SETTING_DEFAULTS.askTimeoutSec),
+    queueConcurrency: clampInt(s.queueConcurrency, 1, Number.MAX_SAFE_INTEGER, SETTING_DEFAULTS.queueConcurrency),
     pushProgress: s.pushProgress !== false,
     autoConnect: s.autoConnect !== false,
     groupWelcome: typeof s.groupWelcome === 'string' ? s.groupWelcome : '',
@@ -172,14 +172,14 @@ export function receiptText(headCount) {
 
 export function senderOf(body) {
   const id = String(body?.from?.userid ?? body?.userid ?? '').trim();
-  const name = String(body?.from?.name ?? body?.from?.alias ?? id ?? '').trim();
+  const name = String(body?.from?.name ?? body?.from?.alias ?? id ?? '').trim().slice(0, 96);
   return { id, name };
 }
 
 export function isAllowedSender(meta, senderId) {
   const id = String(senderId ?? '').trim();
   if (!id) return false;
-  if (!meta.ownerUserId) return true; // 尚无 owner：首条消息自动认领
+  if (!meta.ownerUserId) return false;
   if (id === meta.ownerUserId) return true;
   return Array.isArray(meta.allowedUsers) && meta.allowedUsers.includes(id);
 }
@@ -189,7 +189,7 @@ export function parseAskReply(text, options = []) {
   const raw = String(text ?? '').trim();
   const list = Array.isArray(options) ? options : [];
   if (list.length > 0) {
-    const m = /^(\d{1,2})[.、)）]?$/.exec(raw);
+    const m = /^(\d+)[.、)）]?$/.exec(raw);
     if (m) {
       const idx = Number(m[1]) - 1;
       if (idx >= 0 && idx < list.length) return { answer: list[idx], optionIndex: idx };
@@ -200,9 +200,27 @@ export function parseAskReply(text, options = []) {
   return { answer: raw };
 }
 
-/** 新 6 位配对码（用于私聊 `pair 123456` 重新绑定所有者）。 */
-export function newPairingCode() {
-  return String(randomInt(100000, 1000000));
+export function parseMultiReply(text, options) {
+  const raw = String(text).trim();
+  let indices = numberedChoices(raw, options.length, true);
+  if (!indices) {
+    const exact = options.indexOf(raw);
+    if (exact !== -1) indices = [exact];
+    else if (/^[\d\s,，、]+$/.test(raw)) return null;
+    else return { answer: raw, answers: [raw], optionIndices: [] };
+  }
+  return multiReply(options, indices);
+}
+
+function multiReply(options, optionIndices) {
+  const answers = optionIndices.map((i) => options[i]);
+  return { answer: answers.join('、'), answers, optionIndices };
+}
+
+export function canAsk(meta, senderId, chatKey) {
+  return isAllowedSender(meta, senderId) ||
+    Boolean(senderId && meta.ownerUserId && chatTypeOf(chatKey) === 'group' &&
+      meta.allowedGroups?.includes(chatIdOf(chatKey)));
 }
 
 /** 群聊开头的 @ 机器人 mention 剥离（仅剥离开头一个）。 */
@@ -220,7 +238,7 @@ export function normalizeSeenPeople(raw) {
 
 export function normalizeAllowedUsers(raw) {
   const list = Array.isArray(raw) ? raw : splitList(raw);
-  return [...new Set(list.map((s) => String(s ?? '').trim()).filter(Boolean))].slice(0, 200);
+  return [...new Set(list.map((s) => String(s ?? '').trim()).filter(Boolean))];
 }
 
 function uniqueName(base, existing) {
@@ -251,10 +269,13 @@ export class Bridge {
     this.cliPath = deps.cliPath ?? (cliApiDefault.resolveCliPath ? cliApiDefault.resolveCliPath() : 'orca');
     this.rpcCall = deps.rpcCall ?? ((method, params) => callRuntimeRpc(method, params));
     this.provisionImpl = deps.provisionImpl ?? provisionConnection;
-    this.cancelRunImpl = deps.cancelRunImpl ?? ((rt, requestId) => this.#cancelAutomationRunDefault(rt, requestId));
+    this.cancelRunImpl = deps.cancelRunImpl ?? ((rt, requestId, target) => cancelRun(this.rpcCall, rt.meta, requestId, {
+      ...target,
+      active: () => !this.stopped && !rt.removing,
+      retry: (ms) => this.sleepImpl(ms),
+    }));
     this.sleepImpl = deps.sleepImpl ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.mcpPath = deps.mcpPath ?? mcpBridgePath();
-    this.userDataPath = deps.userDataPath ?? defaultUserDataPath();
     this.startedAt = this.now();
 
     this.log = new LogRing({
@@ -269,12 +290,16 @@ export class Bridge {
 
     this.conns = new Map();
     this.qrSessions = new Map();
+    this.qrGeneration = 0;
+    this.binding = Promise.resolve();
     this.tombstones = new Map();
     this.apiErrors = [];
     this.botsCache = { at: 0, bots: null };
     this.attachmentsRoot = deps.attachmentsRoot ?? path.join(runtimeDir(), 'attachments');
+    this.pendingRoot = deps.pendingRoot ?? path.join(runtimeDir(), 'pending');
     this.outboxRoot = deps.outboxRoot ?? path.join(runtimeDir(), 'outbox');
     this.activeOutboundPaths = new Set();
+    this.activeInboundDirs = new Set();
     this.connectionsPersistChain = Promise.resolve();
     this.queuePersistChains = new Map();
     this.dedupePersistChains = new Map();
@@ -321,19 +346,7 @@ export class Bridge {
     this.sweepTimer = this.timers.setInterval(() => { this.sweep().catch((e) => this.log.error(`巡检失败：${formatError(e)}`)); }, 5000);
     this.sweepTimer?.unref?.();
     this.#subscribeSettings();
-    // 升级旧连接对应的自动化（新增字段 prompt/pick），不阻塞启动
-    if (typeof this.cliApi.syncAutomation === 'function') {
-      for (const rt of this.conns.values()) {
-        if (!rt.meta.automationId) continue;
-        this.cliApi.syncAutomation(rt.meta.automationId, {
-          prompt: AUTO_PROMPT,
-          triggerSpec: TRIGGER_SPEC,
-          requiredPick: TRIGGER_PICK,
-        }).then((updated) => {
-          if (updated) this.log.info(`[${rt.meta.name}] 已升级自动化配置（prompt / pick 字段）。`);
-        }).catch(() => {});
-      }
-    }
+    // Existing automations are never edited at startup. Migration is explicit in the panel.
     this.log.info(`插件已启动 · 版本 ${PLUGIN_VERSION} · 连接 ${this.conns.size} 条 · MCP=${this.mcpPath}`);
     this.#broadcastStatus();
   }
@@ -351,9 +364,11 @@ export class Bridge {
     }
     this.qrSessions.clear();
     for (const rt of this.conns.values()) {
+      for (const ctrl of rt.dispatches.values()) ctrl.abort();
+      for (const update of rt.updates.values()) this.timers.clearTimeout(update.timer);
       for (const ask of rt.pendingAsks.values()) {
         this.timers.clearTimeout(ask.timer);
-        try { ask.resolve({ ok: false, error: '插件已停止' }); } catch { /* ignore */ }
+        ask.interrupt(); // MCP reattaches by ask_id after worker restart.
       }
       rt.pendingAsks.clear();
       try { rt.conn?.stop(); } catch { /* ignore */ }
@@ -363,6 +378,8 @@ export class Bridge {
       await this.callback.close().catch(() => {});
       this.callback = null;
     }
+    await Promise.allSettled([this.connectionsPersistChain, ...this.queuePersistChains.values(),
+      ...this.historyPersistChains.values(), ...this.dedupePersistChains.values()]);
     await removeRuntimeDescriptor().catch(() => {});
     this.log.info('插件已停止。');
   }
@@ -435,33 +452,54 @@ export class Bridge {
     } catch (err) {
       this.log.error(`读取连接列表失败：${formatError(err)}`);
     }
+    let migrated = false;
     for (const meta of list) {
       if (!meta || typeof meta !== 'object' || !meta.id) continue;
       let secret = null;
       try { secret = await this.orca.secrets.get(K.SECRET_PREFIX + meta.id); } catch { /* 密钥库不可用 */ }
       if (secret) this.#secretCache.set(meta.id, secret);
+      if ('pairingCode' in meta) migrated = true;
       const rt = this.#newRuntime({
         meta: {
           ...meta,
           allowedUsers: normalizeAllowedUsers(meta.allowedUsers),
           seenPeople: normalizeSeenPeople(meta.seenPeople),
-          pairingCode: /^\d{6}$/.test(String(meta.pairingCode ?? '')) ? String(meta.pairingCode) : newPairingCode(),
+          allowedGroups: normalizeAllowedUsers(meta.allowedGroups),
+          approvalUsers: normalizeAllowedUsers(meta.approvalUsers),
+          seenGroups: normalizeAllowedUsers(meta.seenGroups).slice(-20),
           hasSecret: Boolean(secret),
         },
         secret,
         webhookUrl: await this.#readWebhook(meta.id),
       });
-      await this.#restoreQueue(rt);
+      try {
+        await this.#restoreQueue(rt);
+      } catch {
+        rt.queueUnavailable = true;
+        rt.meta.detail = '无法读取本地队列，请检查存储后重启插件。';
+        this.log.error(`[${rt.meta.name}] 无法恢复队列，已保留原始记录并暂停派发。`);
+      }
       this.conns.set(meta.id, rt);
     }
+    if (migrated) await this.#persistConnections();
   }
 
   #newRuntime({ meta, secret, webhookUrl }) {
+    delete meta.pairingCode;
+    meta.pairedOwner = Boolean(meta.ownerUserId) && meta.pairedOwner === true;
+    meta.nativePrompts = meta.pairedOwner && meta.nativePrompts !== false;
+    meta.approveAllMembers = meta.approveAllMembers === true;
+    meta.approvalUsers = meta.nativePrompts ? meta.approvalUsers.filter((id) => meta.allowedUsers.includes(id)) : [];
+    const pairing = new Pairing(this.now);
+    if (!meta.ownerUserId) pairing.issue();
     const rt = {
+      pairing,
+      intake: new Map(),
       meta,
       secret,
       webhookUrl: webhookUrl || '',
       conn: null,
+      store: new QueueStore(this.orca.storage, K.QUEUE_PREFIX + meta.id, this.pendingRoot),
       queue: new Queue({
         connectionId: meta.id,
         concurrency: this.settings.queueConcurrency,
@@ -476,11 +514,14 @@ export class Bridge {
       pendingAsks: new Map(),
       asksByTask: new Map(),
       stopCards: new Map(),
-      contextLines: new Map(),
+      watches: new Map(),
+      promptCards: new Map(),
+      handledEvents: new Set(),
       chatSends: new Map(),
       hourSends: [],
       history: null,
-      rebootNotices: [],
+      dispatches: new Map(),
+      updates: new Map(),
       settling: new Set(),
     };
     return rt;
@@ -502,9 +543,12 @@ export class Bridge {
     }
   }
 
-  #enqueueStorageWrite(chains, chainKey, storageKey, value, canWrite = () => true) {
+  #enqueueStorageWrite(chains, chainKey, storageKey, value, canWrite = () => true, write) {
     const previous = chains.get(chainKey) ?? Promise.resolve();
-    const next = previous.catch(() => {}).then(() => canWrite() ? this.orca.storage.set(storageKey, value) : undefined);
+    const next = previous.catch(() => {}).then(() => {
+      if (!canWrite()) return;
+      return write ? write(value) : this.orca.storage.set(storageKey, value);
+    });
     chains.set(chainKey, next);
     next.then(() => {}, () => {}).then(() => {
       if (chains.get(chainKey) === next) chains.delete(chainKey);
@@ -515,37 +559,32 @@ export class Bridge {
   async #persistQueue(connectionId, items) {
     const rt = this.conns.get(connectionId);
     if (!rt || rt.removing) return Promise.resolve();
-    const snapshot = jsonSafe(items);
+    const snapshot = queueSnapshot(items);
     const next = this.#enqueueStorageWrite(
       this.queuePersistChains,
       connectionId,
       K.QUEUE_PREFIX + connectionId,
       snapshot,
-      () => this.conns.has(connectionId) && !this.conns.get(connectionId)?.removing,
+      () => this.conns.get(connectionId) === rt && !rt.removing,
+      (rows) => rt.store.write(rows),
     );
-    next.catch((err) => this.log.warn(`[queue] persistence failed: ${formatError(err)}`));
+    next.catch((err) => this.log.warn(`保存本地队列失败：${formatError(err)}`));
     return next;
   }
 
   async #restoreQueue(rt) {
-    let saved = null;
-    try { saved = await this.orca.storage.get(K.QUEUE_PREFIX + rt.meta.id); } catch { /* ignore */ }
-    if (!Array.isArray(saved) || saved.length === 0) return;
-    const interrupted = [];
-    const keep = [];
-    for (const it of saved) {
-      if (!it || typeof it !== 'object' || !it.request_id) continue;
-      if (it.state === 'dispatched' || it.state === 'dispatching') { interrupted.push(it); continue; }
-      keep.push({ ...it, state: 'pending', stream: null });
+    const saved = await rt.store.read();
+    const keep = saved.filter((item) => item?.connection_id === rt.meta.id && item.chat_key && item.request_id);
+    rt.queue.restore(keep, { resume: true });
+    for (const item of rt.queue.items) {
+      const taskId = item.stream?.stopTaskId;
+      if (taskId) rt.stopCards.set(taskId, { request_id: item.request_id, chatKey: item.chat_key });
+      if (item.state === 'dispatched' && !item.dispatched_at) item.dispatched_at = this.now();
+      if (item.waitingAsk?.askId && !item.delivery && !rt.pendingAsks.has(item.chat_key)) {
+        this.#trackAsk(rt, item, item.waitingAsk);
+      }
     }
-    rt.queue.restore(keep);
-    if (interrupted.length) {
-      this.log.warn(
-        `[${rt.meta.name}] 插件重启：${interrupted.length} 条已派发但未回传的请求被丢弃（避免重复执行），将尽力通知企微「请重发」。`,
-      );
-      rt.rebootNotices = interrupted.map((it) => it.chat_key);
-    }
-    if (keep.length) this.log.info(`[${rt.meta.name}] 恢复 ${keep.length} 条未派发请求，将重新派发。`);
+    if (keep.length) this.log.info(`[${rt.meta.name}] 已恢复 ${rt.queue.pendingCount} 条排队任务、${rt.queue.inflightCount} 条在途任务。`);
   }
 
   async #startCallbackServer() {
@@ -554,6 +593,7 @@ export class Bridge {
       this.callback = await startCallbackServer({
         port,
         handler: {
+          readRequest: (p) => this.onReadRequest(p),
           progress: (p) => this.onProgress(p),
           complete: (p) => this.onComplete(p),
           fail: (p) => this.onFail(p),
@@ -577,6 +617,7 @@ export class Bridge {
   async #installMcpBridge() {
     try {
       const r = await installMcpBridge(this.mcpSourcePath);
+      this.mcpReady = true;
       this.log.info(`MCP 桥稳定副本${r.written ? '已更新' : '已就绪'}：${r.path}`);
     } catch (err) {
       this.log.warn(`复制 MCP 桥到稳定路径失败：${formatError(err)}。`);
@@ -588,6 +629,7 @@ export class Bridge {
   async connect(connectionId) {
     const rt = this.conns.get(connectionId);
     if (!rt) throw new Error(`连接不存在：${connectionId}`);
+    if (rt.queueUnavailable) return { ok: false, error: rt.meta.detail };
     if (!rt.secret) {
       const secret = await this.orca.secrets.get(K.SECRET_PREFIX + connectionId).catch(() => null);
       rt.secret = secret || null;
@@ -614,7 +656,7 @@ export class Bridge {
           }
           if (status === CONN_STATUS.ONLINE) {
             this.drain(rt).catch(() => {});
-            this.#sendRebootNotices(rt).catch(() => {});
+            this.#resumeDeliveries(rt, true);
           }
         },
         log: this.log,
@@ -637,39 +679,46 @@ export class Bridge {
     return { ok: true };
   }
 
-  async #sendRebootNotices(rt) {
-    const list = rt.rebootNotices;
-    if (!Array.isArray(list) || list.length === 0) return;
-    rt.rebootNotices = [];
-    for (const chatKey of list) {
-      await this.#sendToChat(rt, chatKey, '⚠️ 插件重启，任务中断，请重发');
-    }
+  #containsSecret(rt, text) {
+    return [this.callback?.token, rt.secret, rt.webhookUrl]
+      .some((value) => typeof value === 'string' && value.length > 0 && text.includes(value));
   }
 
-  async #sendToChat(rt, chatKey, text) {
-    if (!rt?.conn?.online) return { ok: false, error: '连接不在线' };
+  async #sendToChat(rt, chatKey, text, { item, checkpoint, guard } = {}) {
     const chatid = chatIdOf(chatKey);
-    if (!chatid) return { ok: false, error: 'chatKey 无效' };
-    const gate = await this.#waitSendSlot(rt, chatKey);
-    if (!gate.ok) return gate;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const r = await rt.conn.sendMarkdown(chatid, text);
-      if (r?.ok) return { ok: true };
-      if (attempt === 0) await this.sleepImpl(600);
+    if (!chatid) return { ok: false, error: '会话无效' };
+    const parts = splitText(text, { maxSegments: Infinity });
+    const active = () => (!guard || guard()) && !this.stopped && !rt.removing && rt.conn?.online &&
+      (!item || (rt.queue.byRequestId(item.request_id) === item && (!item.delivery || item.delivery === checkpoint)));
+    for (let i = checkpoint?.segment || 0; i < parts.length; i++) {
+      if (!active()) return { ok: false, error: '连接不在线或任务已结束' };
+      const gate = await this.#waitSendSlot(rt, chatKey);
+      if (!gate.ok) return gate;
+      let ack;
+      for (let attempt = 0; attempt < 3; ++attempt) {
+        if (!active()) return { ok: false, error: '连接不在线或任务已结束' };
+        ack = await rt.conn.sendMarkdown(chatid, parts[i]);
+        if (ack?.ok || ack?.errcode === -2) break;
+        if (attempt < 2) await this.sleepImpl(600);
+      }
+      if (!ack?.ok) {
+        this.#recordApiError(rt, { cmd: 'aibot_send_msg', errcode: ack?.errcode ?? -1 });
+        return { ok: false, error: '未收到企微送达确认' };
+      }
+      if (checkpoint) {
+        checkpoint.segment = i + 1;
+        if (i + 1 < parts.length) await rt.queue.save();
+      }
     }
-    const r = await rt.conn.sendMarkdown(chatid, text);
-    if (r?.ok) return { ok: true };
-    this.#recordApiError(rt, { cmd: 'aibot_send_msg', errcode: r?.errcode ?? -1, errmsg: r?.errmsg || 'send failed' });
-    return { ok: false, error: r?.errmsg || `errcode ${r?.errcode}` };
+    return { ok: true };
   }
 
   #recordApiError(rt, info) {
     const entry = {
       at: this.now(),
       connectionIdMasked: rt?.meta?.id ? maskId(rt.meta.id, 4, 4) : '',
-      cmd: String(info?.cmd ?? 'unknown').slice(0, 40),
-      errcode: info?.errcode ?? null,
-      errmsg: redact(String(info?.errmsg ?? '')).slice(0, 120),
+      cmd: /^aibot_[a-z_]{1,30}$/.test(info?.cmd ?? '') ? info.cmd : 'unknown',
+      errcode: Number.isInteger(info?.errcode) ? info.errcode : null,
     };
     this.apiErrors.push(entry);
     if (this.apiErrors.length > 20) this.apiErrors.splice(0, this.apiErrors.length - 20);
@@ -695,7 +744,7 @@ export class Bridge {
     return { ok: true };
   }
 
-  async #sendFileBuffer(rt, chatKey, buffer, rawName) {
+  async #sendFileBuffer(rt, chatKey, buffer, rawName, item, guard) {
     if (!rt?.conn?.online) return { ok: false, error: '连接不在线' };
     if (buffer.length === 0) return { ok: false, error: '文件为空' };
     if (buffer.length > MAX_OUTBOUND_FILE_BYTES) return { ok: false, error: '文件超过 20MB 上限' };
@@ -706,11 +755,15 @@ export class Bridge {
     const gate = await this.#waitSendSlot(rt, chatKey);
     if (!gate.ok) return gate;
     try {
+      if (guard && !guard()) return { ok: false, error: '任务已结束' };
       const uploaded = await rt.conn.uploadMedia(buffer, { type, filename: name });
+      if (guard && !guard()) return { ok: false, error: '任务已结束' };
+      if (item && rt.queue.byRequestId(item.request_id) !== item) return { ok: false, error: '任务已结束' };
       let r = await rt.conn.sendMedia(chatIdOf(chatKey), type, uploaded.media_id);
-      if (!r?.ok && type === 'image') {
+      if (!r?.ok && r?.errcode !== -2 && type === 'image') {
         // 图片发送被拒时降级为文件发送
         const up2 = await rt.conn.uploadMedia(buffer, { type: 'file', filename: name });
+        if (item && rt.queue.byRequestId(item.request_id) !== item) return { ok: false, error: '任务已结束' };
         r = await rt.conn.sendMedia(chatIdOf(chatKey), 'file', up2.media_id);
         type = 'file';
       }
@@ -729,46 +782,56 @@ export class Bridge {
    * 出站文件白名单：只允许发送附件目录（用户发来的附件）与 outbox 目录内的文件，
    * 防止被提示注入的 Bot 读取本机任意敏感文件外传。使用 realpath 防符号链接逃逸。
    */
-  async #resolveAllowedOutboundPath(p) {
-    const abs = path.resolve(p);
-    let real;
-    try { real = await fs.realpath(abs); } catch { return { error: '文件不存在或无法读取' }; }
-    const roots = [];
-    for (const root of [this.outboxRoot, this.attachmentsRoot]) {
-      try {
-        await fs.mkdir(root, { recursive: true, mode: 0o700 });
-        roots.push(await fs.realpath(root));
-      } catch { /* ignore missing root */ }
-    }
-    const norm = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
-    const target = norm(real);
-    const sep = path.sep;
-    const allowed = roots.some((r) => {
-      const rn = norm(r);
-      const prefix = rn.endsWith(sep) ? rn : `${rn}${sep}`;
-      return target === rn || target.startsWith(prefix);
-    });
-    if (!allowed) {
-      return { error: `仅允许发送附件目录或 outbox 目录内的文件（请先把文件复制到 ${this.outboxRoot}）` };
-    }
-    return { path: real };
+  #outboxFor(item) {
+    if (!item.localRequest) return this.outboxRoot;
+    if (!/^req_[a-f0-9-]{36}$/.test(item.request_id)) throw new Error('无效的请求编号');
+    return path.join(this.outboxRoot, item.request_id);
   }
 
-  async #sendFileToChat(rt, chatKey, filePath, nameHint) {
+  async #resolveAllowedOutboundPath(p, item) {
+    const abs = path.resolve(p);
+    const norm = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+    const inside = (root, target) => {
+      const rel = path.relative(norm(root), norm(target));
+      return rel && !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+    };
+    const isAttachment = item?.attachments?.some((a) => a.path && norm(path.resolve(a.path)) === norm(abs));
+    const root = isAttachment ? this.attachmentsRoot : this.#outboxFor(item);
+    const error = '仅允许发送本次请求的附件或 outbox 目录内的文件';
+    if (!inside(root, abs)) return { error };
+    // Legacy automations can still use a shared outbox, but never enter another
+    // request's private directory, including through an old path on Windows.
+    if (!isAttachment && !item.localRequest &&
+        /^req_[a-f0-9-]{36}$/i.test(path.relative(root, abs).split(path.sep)[0])) return { error };
+    try {
+      const [real, base] = await Promise.all([fs.realpath(abs), fs.realpath(root)]);
+      if (!inside(base, real) || norm(real) !== norm(path.join(base, path.relative(root, abs)))) return { error };
+      if (!isAttachment && item.localRequest) {
+        const outbox = await fs.realpath(this.outboxRoot);
+        if (norm(base) !== norm(path.join(outbox, item.request_id))) return { error };
+      }
+      const stat = await fs.stat(real);
+      if (!stat.isFile() || stat.nlink > 1) return { error: '只允许发送普通文件' };
+      if (stat.size > MAX_OUTBOUND_FILE_BYTES) return { error: '文件超过 20MB 上限' };
+      if (stat.size === 0) return { error: '文件为空' };
+      return { path: abs, real, size: stat.size, mtime: stat.mtimeMs };
+    } catch { return { error: '文件不存在或无法读取' }; }
+  }
+
+  async #sendFileToChat(rt, item, filePath, nameHint, expected) {
     const p = String(filePath ?? '').trim();
     if (!p) return { ok: false, error: 'path is required' };
-    const resolved = await this.#resolveAllowedOutboundPath(p);
-    if (resolved.error) return { ok: false, error: resolved.error };
-    const realPath = resolved.path;
-    let stat;
-    try { stat = await fs.stat(realPath); } catch { return { ok: false, error: '文件不存在或无法读取' }; }
-    if (!stat.isFile()) return { ok: false, error: '不是文件' };
-    if (stat.size > MAX_OUTBOUND_FILE_BYTES) return { ok: false, error: '文件超过 20MB 上限' };
+    const resolved = await this.#resolveAllowedOutboundPath(p, item);
+    if (resolved.error) return { ok: false, error: resolved.error, permanent: true };
+    const realPath = resolved.real;
+    if (expected && (expected.real !== realPath || expected.size !== resolved.size || expected.mtime !== resolved.mtime)) {
+      return { ok: false, error: '待发送的文件已变更', permanent: true };
+    }
     let buffer;
     try { buffer = await fs.readFile(realPath); } catch { return { ok: false, error: '读取文件失败' }; }
     this.activeOutboundPaths.add(realPath);
     try {
-      return await this.#sendFileBuffer(rt, chatKey, buffer, nameHint || path.basename(realPath));
+      return await this.#sendFileBuffer(rt, item.chat_key, buffer, nameHint || path.basename(realPath), item);
     } finally {
       this.activeOutboundPaths.delete(realPath);
     }
@@ -803,9 +866,16 @@ export class Bridge {
         groups.push({ path: p, mtime: st.mtimeMs, size });
       }
     }
-    const protectedAttachments = new Set();
+    const protectedAttachments = new Set(this.activeInboundDirs);
+    const protectedOutboxes = new Set();
+    const protectedFiles = new Set(this.activeOutboundPaths);
     for (const rt of this.conns.values()) {
       for (const item of rt.queue.items) {
+        if (item.localRequest && /^req_[a-f0-9-]{36}$/.test(item.request_id)) protectedOutboxes.add(item.request_id);
+        for (const file of item.delivery?.files ?? []) {
+          protectedFiles.add(file.real);
+          protectedFiles.add(file.path);
+        }
         for (const attachment of Array.isArray(item.attachments) ? item.attachments : []) {
           if (attachment?.path) protectedAttachments.add(path.resolve(String(attachment.path)));
         }
@@ -836,21 +906,29 @@ export class Bridge {
       removed += 1;
     }
     const outbox = [];
-    const collect = async (dir) => {
+    const collect = async (dir, reserved = false) => {
       const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
       for (const entry of entries) {
         const p = path.join(dir, entry.name);
         const st = await fs.stat(p).catch(() => null);
         if (!st) continue;
-        if (entry.isDirectory()) await collect(p);
-        else if (st.isFile()) outbox.push({ path: p, mtime: st.mtimeMs, size: st.size });
+        if (entry.isDirectory()) {
+          const keep = reserved || (dir === this.outboxRoot && protectedOutboxes.has(entry.name));
+          await collect(p, keep);
+          if (!keep && dir === this.outboxRoot && /^req_[a-f0-9-]{36}$/.test(entry.name)) {
+            await fs.rmdir(p).catch(() => {}); // Empty directories left after an earlier cleanup.
+          }
+        } else if (st.isFile()) {
+          if (reserved) protectedFiles.add(p);
+          outbox.push({ path: p, mtime: st.mtimeMs, size: st.size });
+        }
       }
     };
     await collect(this.outboxRoot);
     let outboxBytes = outbox.reduce((n, e) => n + e.size, 0);
     const keep = [];
     for (const entry of outbox) {
-      if (this.activeOutboundPaths.has(entry.path)) keep.push(entry);
+      if (protectedFiles.has(entry.path)) keep.push(entry);
       else if (now - entry.mtime > OUTBOX_TTL_MS) {
         await fs.rm(entry.path, { force: true }).catch(() => {});
         outboxBytes -= entry.size;
@@ -860,7 +938,7 @@ export class Bridge {
     keep.sort((a, b) => a.mtime - b.mtime);
     for (const entry of keep) {
       if (outboxBytes <= OUTBOX_MAX_BYTES) break;
-      if (this.activeOutboundPaths.has(entry.path)) continue;
+      if (protectedFiles.has(entry.path)) continue;
       await fs.rm(entry.path, { force: true }).catch(() => {});
       outboxBytes -= entry.size;
       removed += 1;
@@ -879,11 +957,15 @@ export class Bridge {
     return bots;
   }
 
-  #recordSeen(rt, sender) {
+  #recordSeen(rt, sender, chatKey) {
     if (!sender.id) return;
     const list = Array.isArray(rt.meta.seenPeople) ? rt.meta.seenPeople : [];
     const existing = list.find((p) => p.id === sender.id);
     let changed = false;
+    if (chatTypeOf(chatKey) === 'group' && !rt.meta.seenGroups.includes(chatIdOf(chatKey))) {
+      rt.meta.seenGroups = [...rt.meta.seenGroups, chatIdOf(chatKey)].slice(-20);
+      changed = true;
+    }
     if (existing) {
       if (sender.name && sender.name !== existing.name) { existing.name = sender.name; changed = true; }
       existing.lastSeen = this.now();
@@ -898,23 +980,93 @@ export class Bridge {
     }
   }
 
-  #takeContext(rt, chatKey) {
-    const lines = rt.contextLines.get(chatKey);
-    if (!lines || lines.length === 0) return [];
-    rt.contextLines.delete(chatKey);
-    return lines.slice(-MAX_CONTEXT_LINES);
+  async #notice(rt, reqId, key, text) {
+    const at = this.now();
+    if (at - (rt.refusalAt.get(key) ?? -Infinity) < REFUSAL_THROTTLE_MS) return;
+    rt.refusalAt.set(key, at);
+    const ack = await this.#respondPlain(rt, reqId, text).catch(() => null);
+    if (!ack?.ok && rt.refusalAt.get(key) === at) rt.refusalAt.delete(key);
   }
 
-  #pushContext(rt, chatKey, line) {
-    const list = rt.contextLines.get(chatKey) ?? [];
-    list.push(line);
-    while (list.length > MAX_CONTEXT_LINES) list.shift();
-    rt.contextLines.set(chatKey, list);
+  async #pair(rt, sender, code, reqId) {
+    if (rt.savingAccess || (rt.meta.ownerUserId && (rt.meta.pairedOwner || sender.id !== rt.meta.ownerUserId))) {
+      return this.#respondPlain(rt, reqId, '已绑定或正在绑定，请在 Orca 连接面板中管理所有者。');
+    }
+    if (!rt.pairing.verify(sender.id, code)) {
+      this.#broadcastStatus();
+      return this.#respondPlain(rt, reqId, '配对码无效、已过期或尝试次数过多，请在 Orca 中查看。');
+    }
+    const previous = { ...rt.meta };
+    rt.savingAccess = true;
+    rt.meta.ownerUserId = sender.id;
+    rt.meta.ownerName = sender.name || sender.id;
+    rt.meta.pairedOwner = true;
+    rt.meta.nativePrompts = true;
+    // Do not extend new approval rights to a pre-upgrade list of question-only users.
+    rt.meta.approveAllMembers = !previous.ownerUserId && !previous.allowedUsers.length;
+    let result;
+    try {
+      await this.#persistConnections();
+      this.log.info(`[${rt.meta.name}] 已通过私聊配对绑定所有者。`);
+      result = '已绑定为所有者。现在可以在这里提问，或在群里 @ 我。Orca 的审批和问题会私聊发给你，可在连接设置中调整。';
+    } catch {
+      rt.meta = previous;
+      rt.pairing.issue();
+      result = '保存配对失败，请在 Orca 中查看新配对码并重试。';
+    } finally {
+      rt.savingAccess = false;
+      this.#broadcastStatus();
+    }
+    return this.#respondPlain(rt, reqId, result);
   }
 
   async onCallback(rt, kind, body, headers) {
+    if (this.stopped || rt.removing || !body) return;
+    const sender = senderOf(body);
+    const actualBot = String(body.aibotid ?? '').trim();
+    if (actualBot && actualBot !== rt.meta.botId) return;
+    if (sender.id === rt.meta.botId || body.from?.is_bot || body.from?.type === 'bot') return;
     if (kind === 'event') return this.onEvent(rt, body, headers);
+    const key = chatKeyOf(body);
+    if (!sender.id || !key || sender.id.length > 256 || chatIdOf(key).length > 256) return;
+    // 串行接收同一会话的消息，慢附件不会被后发的文字抢先派发。
+    const prev = rt.intake.get(key) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(() => this.#intakeMessage(rt, body, headers));
+    rt.intake.set(key, run);
+    try { return await run; } finally {
+      if (rt.intake.get(key) === run) rt.intake.delete(key);
+    }
+  }
 
+  async #saveIncoming(rt, incoming) {
+    if (!/^c_[a-f0-9-]{36}$/.test(rt.meta.id)) throw new Error('连接编号无效');
+    const dir = path.join(this.attachmentsRoot, rt.meta.id, newTaskId('in'));
+    this.activeInboundDirs.add(dir);
+    try {
+      return await saveInboundAttachments(incoming, dir, { fetchImpl: this.fetchImpl });
+    } finally {
+      this.activeInboundDirs.delete(dir);
+    }
+  }
+
+  async #replyAttachments(rt, item, incoming, reqId, allowed) {
+    const active = () => item && !this.stopped && !rt.removing && !rt.savingAccess && !item.delivery &&
+      rt.queue.byRequestId(item.request_id) === item && allowed();
+    if (!active()) return;
+    if (reqId) rt.conn?.respondStream(reqId, 'stream-' + reqId, '正在读取回答中的附件…', false).catch(() => {});
+    const saved = await this.#saveIncoming(rt, incoming).catch(() => null);
+    if (!active() || !saved || saved.notice || saved.files.length !== incoming.length) {
+      await this.#respondPlain(rt, reqId, !active() ? '问题或权限已变化，附件未提交。' :
+        '附件未完整保存，本次回答未提交。' + (saved?.notice ?? '请重试。'));
+      return;
+    }
+    item.attachments = [...(item.attachments ?? []), ...saved.files];
+    rt.queue.save().catch(() => {});
+    return saved.files;
+  }
+
+  async #intakeMessage(rt, body, headers) {
+    if (rt.removing || this.stopped) return;
     const reqId = callbackReqId(headers);
     const msgid = String(body?.msgid ?? body?.msg_id ?? '').trim();
     const chatKey = chatKeyOf(body);
@@ -941,130 +1093,147 @@ export class Bridge {
     const sender = senderOf(body);
     const msgtype = msgTypeOf(body);
     const rawText = textOf(body) || (msgtype === 'voice' ? String(body?.voice?.content ?? '') : '');
-    this.#recordSeen(rt, sender);
-
-    // 配对码：私聊发送 `pair <6位配对码>` 可重新绑定所有者（对标飞书手动绑定）
-    if (chatTypeOf(chatKey) === 'single' && msgtype === 'text') {
-      const m = /^pair\s+(\d{6})$/i.exec(rawText.trim());
-      if (m && rt.meta.pairingCode && m[1] === rt.meta.pairingCode) {
-        rt.meta.ownerUserId = sender.id;
-        rt.meta.ownerName = sender.name || sender.id;
-        rt.meta.pairingCode = newPairingCode();
-        await this.#persistConnections();
-        this.log.info(`[${rt.meta.name}] 已通过配对码绑定所有者：${maskId(sender.id)}`);
-        await this.#respondPlain(rt, reqId, '已通过配对码绑定为所有者。');
-        this.#broadcastStatus();
-        return;
+    const privateChat = chatTypeOf(chatKey) === 'single';
+    const pairingText = privateChat ? rawText.trim() : stripGroupMention(rawText.trim()).trim();
+    if (msgtype === 'text' && /^pair(?:\s+\d+)?$/i.test(pairingText)) {
+      const match = /^pair\s+(\d{6})$/i.exec(pairingText);
+      if (!privateChat || body.chattype !== 'single') {
+        // A code pasted into a group is no longer private. Revoke it before replying.
+        if (match && match[1] === rt.pairing.snapshot().pairingCode) {
+          if (!rt.pairing.issue()) rt.pairing.invalidate();
+          this.#broadcastStatus();
+        }
+        return this.#respondPlain(rt, reqId, '请勿公开配对码。请查看 Orca 面板中的最新指令，私聊机器人配对。');
       }
+      if (!match) return this.#respondPlain(rt, reqId, '请私聊发送 pair 和六位配对码，中间用空格分隔。');
+      return this.#pair(rt, sender, match[1], reqId);
     }
-
-    // 首个发消息的人自动成为 owner
-    if (sender.id && !rt.meta.ownerUserId) {
-      rt.meta.ownerUserId = sender.id;
-      rt.meta.ownerName = sender.name || sender.id;
-      await this.#persistConnections();
-      this.log.info(`[${rt.meta.name}] 已绑定所有者：${maskId(sender.id)}`);
-      this.#broadcastStatus();
-    }
-    if (sender.id && !isAllowedSender(rt.meta, sender.id)) {
-      // 群聊里未授权成员的发言只作为上下文缓存，不给指令权（下一次授权提问时随请求带给 Bot）
-      if (chatTypeOf(chatKey) === 'group' && rawText.trim()) {
-        this.#pushContext(rt, chatKey, {
-          sender_id: sender.id,
-          sender_name: sender.name || sender.id,
-          text: rawText.trim().slice(0, 500),
-          at: isoNow(this.now()),
-        });
-      }
-      const last = rt.refusalAt.get(sender.id) ?? 0;
-      if (this.now() - last > REFUSAL_THROTTLE_MS) {
-        rt.refusalAt.set(sender.id, this.now());
-        this.log.info(`[${rt.meta.name}] 用户 ${maskId(sender.id)} 不在「谁可以提问」名单内，已拒绝。`);
-        await this.#respondPlain(rt, reqId, '你不在这个机器人允许提问的名单内。请让所有者把你加入「谁可以提问」。');
-      }
+    if (rt.savingAccess) return this.#respondPlain(rt, reqId, '连接设置正在保存，请稍后重试。');
+    this.#recordSeen(rt, sender, chatKey);
+    const key = JSON.stringify([chatKey, sender.id]);
+    if (!rt.meta.ownerUserId) {
+      if (privateChat) await this.#notice(rt, reqId, 'unpaired:' + key, '尚未绑定所有者。请在 Orca 连接面板查看配对码，私聊发送 pair 和六位配对码。');
       return;
     }
-
-    // Bot 暂停时提示并不执行
+    let paused = false;
     try {
       const bots = await this.#listBotsCached();
-      const bot = bots.find((b) => b.id === rt.meta.orcaBotId);
-      if (bot?.paused) {
-        const key = `paused:${chatKey}`;
-        if (this.now() - (rt.refusalAt.get(key) ?? 0) > REFUSAL_THROTTLE_MS) {
-          rt.refusalAt.set(key, this.now());
-          await this.#respondPlain(rt, reqId, `Orca Bot「${bot.name}」当前已暂停，请先恢复后再提问。`);
-        }
-        return;
-      }
-    } catch { /* Bot 状态读取失败时放行 */ }
+      paused = Boolean(bots.find((b) => b.id === rt.meta.orcaBotId)?.paused);
+    } catch { /* 暂时无法查询 Bot 状态，仍按本地权限检查 */ }
+    if (this.stopped || rt.removing) return;
+    if (!canAsk(rt.meta, sender.id, chatKey)) {
+      if (!paused) await this.#notice(rt, reqId, 'denied:' + key, '你不在这个机器人允许提问的名单内。请让所有者把你加入「谁可以提问」。');
+      return;
+    }
+    if (paused) {
+      return this.#notice(rt, reqId, 'paused:' + key, `Orca Bot「${rt.meta.orcaBotName}」当前已暂停，请先恢复后再提问。`);
+    }
 
-    // 有等待回答的提问：把这条回复交给 wecom_ask
+    // Route explicit private commands first. A group prompt delivered by DM must
+    // never consume an unrelated private message or a reply to another task.
+    const parts = msgtype === 'text' ? { kind: 'text', text: textOf(body), items: [] } : mediaPartsOf(body);
+    const quote = body.quote?.msgtype === 'text' ? { text: textOf(body.quote) } : mediaPartsOf(body.quote);
+    const incoming = [...(parts?.items ?? []), ...(quote?.items ?? []).map((item) => ({ ...item, quoted: true }))];
+    const replyText = privateChat ? parts?.text ?? '' : stripGroupMention(parts?.text ?? '');
     const pendingAsk = rt.pendingAsks.get(chatKey);
+    const prompts = [...rt.promptCards.values()].filter((p) => p.chatKey === chatKey);
+    let command = ['text', 'mixed'].includes(msgtype) && promptCommand(replyText);
+    if (!command && !pendingAsk && privateChat && prompts.length === 1 && prompts[0].item.chat_key === chatKey) {
+      const { step } = prompts[0];
+      // Direct replies are for the sole private question only. Never infer approval from ordinary text or speech.
+      if (!step.approval) {
+        let verb;
+        if (parts?.items?.length && step.q.freeTextQuestionId && !step.q.freeTextInput?.typedValue) verb = '附件';
+        else if (!parts?.items?.length && step.count && /^[\d\s,，、]+$/.test(replyText)) verb = '回答';
+        else if (!parts?.items?.length && step.q.freeTextQuestionId && replyText.trim()) verb = '填写';
+        if (verb) command = { verb, value: replyText, code: step.code };
+      }
+    }
+    if (command) {
+      if (!privateChat) return this.#respondPlain(rt, reqId, '请私聊回答 Orca 的问题。');
+      const matches = prompts.filter((p) => p.step.code === command.code);
+      if (matches.length !== 1) return this.#respondPlain(rt, reqId, '编号无效或已过期，请查看最新问题。');
+      const session = matches[0], step = session.step;
+      if (command.verb === '附件') {
+        if (!step.q.freeTextQuestionId || step.q.freeTextInput?.typedValue || !incoming.length || incoming.length > 10) {
+          return this.#respondPlain(rt, reqId, '请检查题目是否接受附件，并随回复附上或引用 1 至 10 个文件。');
+        }
+        const files = await this.#replyAttachments(rt, session.item, incoming, reqId,
+          () => this.#promptActive(rt, session) && rt.promptCards.get(step.taskId) === session);
+        if (!files) return;
+        command.attachments = files.map((f) => f.path);
+      }
+      return this.#answerPrompt(rt, session, command, (title, detail) =>
+        this.#respondPlain(rt, reqId, title + '\n' + detail));
+    }
+
     if (pendingAsk) {
-      if (msgtype !== 'text' && msgtype !== 'voice') {
-        await this.#respondPlain(rt, reqId, '请用文字或点击按钮回复当前的问题。');
-        return;
+      if (!isAllowedSender(rt.meta, sender.id)) {
+        return this.#notice(rt, reqId, 'act:' + key, '只有所有者或单独邀请的成员可以回答当前问题。');
       }
-      if (!rawText.trim()) {
-        await this.#respondPlain(rt, reqId, '请用文字或点击按钮回复当前的问题。');
-        return;
+      const reply = replyText.trim();
+      if (!reply && !incoming.length) return this.#respondPlain(rt, reqId, '请回复当前问题的答案或附件。');
+      const parsed = !reply ? { answer: '已随回答附上文件。' } :
+        pendingAsk.multi ? parseMultiReply(reply, pendingAsk.options) : parseAskReply(reply, pendingAsk.options);
+      if (!parsed) return this.#respondPlain(rt, reqId, '请回复有效序号，多项用逗号分隔，例如 1,3。');
+      if (incoming.length) {
+        const item = rt.queue.byRequestId(pendingAsk.request_id);
+        const files = await this.#replyAttachments(rt, item, incoming, reqId,
+          () => rt.pendingAsks.get(chatKey) === pendingAsk && isAllowedSender(rt.meta, sender.id));
+        if (!files) return;
+        parsed.attachments = files;
       }
-      this.#settleAsk(rt, chatKey, pendingAsk, rawText);
+      this.#settleAsk(rt, chatKey, pendingAsk, parsed);
       await this.#respondPlain(rt, reqId, '已收到，正在继续处理…');
       return;
     }
 
-    // 组装文本 / 入站附件
-    let text = '';
-    let attachments = [];
-    let incomingKind = 'text';
-    if (msgtype === 'text') {
-      text = textOf(body);
-    } else {
-      const parts = mediaPartsOf(body);
-      if (!parts || parts.kind === 'unsupported') {
-        this.log.info(`[${rt.meta.name}] 收到暂不支持的消息类型（${msgtype}），已提示忽略。`);
-        await this.#respondPlain(rt, reqId, TEXT_ONLY_REPLY);
-        return;
-      }
-      if (parts.kind === 'voice') {
-        text = parts.text;
-      } else {
-        incomingKind = parts.kind;
-        const dir = path.join(
-          this.attachmentsRoot,
-          String(rt.meta.id).slice(0, 8),
-          `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        );
-        const saved = await saveInboundAttachments(parts.items, dir, { fetchImpl: this.fetchImpl });
-        if (saved.notice) {
-          this.log.warn(`[${rt.meta.name}] 附件提示：${redact(saved.notice)}`);
-          await this.#sendToChat(rt, chatKey, saved.notice);
-        }
-        attachments = saved.files;
-        const lines = [];
-        if (parts.text) lines.push(parts.text);
-        if (saved.promptLines.length) lines.push(saved.promptLines.join('\n'));
-        text = lines.join('\n\n').trim();
-      }
-    }
-    if (chatTypeOf(chatKey) === 'group' && text.startsWith('@')) {
-      text = stripGroupMention(text);
-    }
-    if (!text.trim() && attachments.length === 0) {
-      await this.#respondPlain(rt, reqId, '消息内容为空，请发送要处理的问题。');
-      return;
-    }
     if (!rt.webhookUrl) {
       this.log.error(`[${rt.meta.name}] 未配置 Webhook URL，无法派发。`);
-      await this.#respondPlain(rt, reqId, '⚠️ 该连接还没有配置 Orca Bot Webhook，请在 Orca 面板里重新扫码或补齐。');
-      return;
+      return this.#respondPlain(rt, reqId, '⚠️ 连接缺少 Webhook，请在 Orca 连接面板检查配置。');
+    }
+    if (!parts || parts.kind === 'unsupported') return this.#respondPlain(rt, reqId, TEXT_ONLY_REPLY);
+    const incomingKind = parts.kind;
+    const context = [];
+    if (quote?.text?.trim()) context.push({ kind: 'quote', text: quote.text.trim() });
+    let text = privateChat ? parts.text : stripGroupMention(parts.text.trim());
+    if (!privateChat && /^@\S+$/.test(text.trim())) text = '';
+    let attachments = [];
+    const streamId = reqId ? newTaskId('stream') : '';
+    const startedAt = this.now();
+    const finishEarly = async (message) => {
+      const sent = reqId && await rt.conn?.respondStream(reqId, streamId, message, true);
+      if (!sent?.ok) await this.#sendToChat(rt, chatKey, message);
+    };
+    if (incoming.length) {
+      // A download can take longer than the callback window. WeCom permits adding
+      // the one template card in a later update of this same stream.
+      if (reqId) rt.conn?.respondStream(reqId, streamId, '已收到，正在读取附件…', false).catch(() => {});
+      const saved = await this.#saveIncoming(rt, incoming).catch(() => null);
+      if (!saved) return finishEarly('无法保存附件，请检查本机文件空间后重试。');
+      if (this.stopped || rt.removing) return;
+      if (!canAsk(rt.meta, sender.id, chatKey)) return finishEarly('提问授权已变更，本次请求已取消。');
+      if (!saved.files.length && !text.trim() && !context.length) return finishEarly(saved.notice || '没有可读取的附件。');
+      if (saved.notice) await this.#sendToChat(rt, chatKey, saved.notice);
+      attachments = saved.files;
+      if (rt.meta.localRequest) {
+        // Only the structured attachment list needs file names and local paths.
+        if (saved.notice && attachments.length < incoming.length) {
+          context.push({ kind: 'attachment_notice', text: saved.notice });
+        }
+      } else {
+        text = [text, ...saved.promptLines].filter(Boolean).join('\n\n').trim();
+      }
+    }
+    if (!privateChat && !text.trim() && attachments.length === 0 && parts.text.trim().startsWith('@')) {
+      text = context.length ? '请针对我引用的消息作答。' : '我在群里 @ 了你，请简短询问需要什么帮助。';
+    }
+    if (!text.trim() && attachments.length === 0) {
+      return finishEarly('消息内容为空，请发送要处理的问题。');
     }
 
-    const context = this.#takeContext(rt, chatKey);
     const { item, position } = rt.queue.enqueue({
-      text: text.trim() || `[${incomingKind} messages]`,
+      text: text.trim() || (rt.meta.localRequest ? '请查看这条消息中的附件。' : `[${incomingKind} messages]`),
       chatKey,
       chatType: chatTypeOf(chatKey),
       senderId: sender.id,
@@ -1078,13 +1247,12 @@ export class Bridge {
     item.bot_label = rt.meta.orcaBotName || rt.meta.name;
     // 注意：queue.enqueue 已触发持久化（异步、不阻塞），这里不再重复 await 写入
 
-    this.log.info(`[${rt.meta.name}] 入队 ${item.request_id.slice(0, 12)}… · ${chatKey} · 排队 ${position}${attachments.length ? ` · 附件 ${attachments.length}` : ''}`);
+    this.log.info(`[${rt.meta.name}] 入队 ${item.request_id.slice(0, 12)}… · ${item.chat_type} · 排队 ${position}${attachments.length ? ` · 附件 ${attachments.length}` : ''}`);
 
     // 立即派发，不等流式回执的 ACK（回执与派发并行，缩短首字节延迟）
     if (reqId) {
-      const streamId = `stream-${item.request_id}`;
-      const stopTaskId = `stop_${item.request_id}`;
-      const stream = { reqId, streamId, supported: null, startedAt: this.now(), ack: null, steps: [], stopTaskId };
+      const stopTaskId = newTaskId('stop');
+      const stream = { reqId, streamId, supported: null, startedAt, ack: null, stopTaskId };
       item.stream = stream;
       rt.stopCards.set(stopTaskId, { request_id: item.request_id, chatKey });
       if (rt.stopCards.size > 200) rt.stopCards.delete(rt.stopCards.keys().next().value);
@@ -1092,22 +1260,24 @@ export class Bridge {
       stream.ack = (async () => {
         let ack = await rt.conn?.respondStreamWithCard(reqId, streamId, receiptText(position), false, stopCard);
         const cardDelivered = Boolean(ack?.ok);
-        if (!ack?.ok) {
+        const current = () => !this.stopped && !rt.removing && rt.queue.byRequestId(item.request_id) === item && !item.delivery;
+        if (!ack?.ok && current()) {
           ack = await rt.conn?.respondStream(reqId, streamId, receiptText(position), false);
         }
         if (ack?.ok) {
           stream.supported = true;
         } else {
           stream.supported = false;
-          await this.#respondPlain(rt, reqId, receiptText(position));
+          if (current()) await this.#respondPlain(rt, reqId, receiptText(position));
         }
-        if (!cardDelivered && rt.conn?.online) {
+        if (!cardDelivered && rt.conn?.online && current()) {
           // 旧网关不支持 stream_with_template_card：单独发 Stop 卡片
           await rt.conn.sendTemplateCard(chatIdOf(chatKey), stopCard).catch(() => {});
         }
       })().catch(() => { stream.supported = false; });
     }
 
+    this.#broadcastStatus();
     this.drain(rt).catch((err) => this.log.error(`[${rt.meta.name}] 派发异常：${formatError(err)}`));
   }
 
@@ -1127,7 +1297,7 @@ export class Bridge {
     const reqId = callbackReqId(headers);
     if (!reqId) return;
     const r = await rt.conn?.respondWelcome(reqId, welcome);
-    if (r && !r.ok) this.log.warn(`[${rt.meta.name}] 发送欢迎语失败：${r.errmsg ?? r.errcode}`);
+    if (r && !r.ok) this.log.warn(`[${rt.meta.name}] 发送欢迎语失败：${r.errcode ?? 'unknown'}`);
   }
 
   async #handleTemplateCardEvent(rt, body, headers) {
@@ -1136,97 +1306,292 @@ export class Bridge {
     const eventKey = String(ev.event_key ?? body?.event?.event_key ?? '').trim();
     const taskId = String(ev.task_id ?? body?.event?.task_id ?? '').trim();
     const sender = senderOf(body);
-    const allowed = Boolean(sender.id) && isAllowedSender(rt.meta, sender.id);
-
-    // 提问卡片
-    const askEntry = rt.asksByTask?.get(taskId);
-    if (askEntry) {
-      const { chatKey, ask } = askEntry;
-      if (!allowed) {
-        if (reqId) await rt.conn?.updateTemplateCard(reqId, buildResultCard({ taskId, title: '无权限', desc: '只有所有者或被邀请的人可以回答' }));
-        return;
-      }
-      const m = /^opt_(\d+)$/.exec(eventKey);
-      const index = m ? Number(m[1]) : -1;
-      if (index < 0 || index >= ask.options.length) {
-        if (reqId) await rt.conn?.updateTemplateCard(reqId, buildResultCard({ taskId, title: '无效操作', desc: '该选项不存在' }));
-        return;
-      }
-      rt.pendingAsks.delete(chatKey);
-      rt.asksByTask.delete(taskId);
-      this.timers.clearTimeout(ask.timer);
-      const answer = ask.options[index];
-      this.log.info(`[${rt.meta.name}] 收到卡片选择：选项 ${index + 1}`);
-      if (reqId) {
-        await rt.conn?.updateTemplateCard(reqId, buildResultCard({
-          taskId,
-          title: '已回复',
-          desc: `选择：${answer}`,
-          color: 3,
-        }));
-      }
-      ask.resolve({ ok: true, answer, optionIndex: index });
-      return;
+    if (!reqId || !sender.id || !taskId || taskId.length > 128) return;
+    const eventId = JSON.stringify([sender.id, taskId, body.msgid || reqId]);
+    if (rt.handledEvents.has(eventId)) return;
+    rt.handledEvents.add(eventId);
+    if (rt.handledEvents.size > 512) rt.handledEvents.delete(rt.handledEvents.values().next().value);
+    const update = (title, desc, privateOnly = true) => rt.conn?.updateTemplateCard(
+      reqId, buildResultCard({ taskId, title, desc }), privateOnly ? [sender.id] : undefined,
+    );
+    const entry = rt.asksByTask.get(taskId);
+    const stop = rt.stopCards.get(taskId);
+    const prompt = rt.promptCards.get(taskId);
+    const chatKey = entry?.chatKey ?? stop?.chatKey ?? prompt?.chatKey;
+    if (!chatKey) return update('已失效', '该操作已过期');
+    if (rt.savingAccess || !isAllowedSender(rt.meta, sender.id)) {
+      return update('无权限', '只有所有者或单独邀请的成员可以操作');
+    }
+    // Some gateways omit place fields on card events. Never accept a conflicting place.
+    if ((chatTypeOf(chatKey) === 'single' && chatIdOf(chatKey) !== sender.id) ||
+        ((body.chattype || body.chatid) && chatKeyOf(body) !== chatKey)) {
+      return update('无效操作', '卡片来自其他会话');
     }
 
-    // Stop 卡片
-    if (taskId.startsWith('stop_') || rt.stopCards?.has(taskId)) {
-      const requestId = rt.stopCards?.get(taskId)?.request_id ?? taskId.slice('stop_'.length);
-      if (!allowed) {
-        if (reqId) await rt.conn?.updateTemplateCard(reqId, buildResultCard({ taskId, title: '无权限', desc: '只有所有者或被邀请的人可以停止' }));
-        return;
+    if (prompt) return this.#answerPrompt(rt, prompt, { body, eventKey }, update);
+    if (entry) {
+      const { ask } = entry;
+      if (ask !== rt.pendingAsks.get(chatKey)) return update('已失效', '该问题已结束');
+      const indices = cardChoices(body, eventKey, { count: ask.options.length, vote: ask.multi, multi: ask.multi });
+      if (!indices) {
+        if (ask.multi) {
+          await update('未收到勾选项', '请按选项顺序回复序号，多项用逗号分隔。');
+          const list = ask.options.map((label, i) => (i + 1) + '. ' + label);
+          return this.#sendToChat(rt, chatKey, [...list, '请回复序号，多项用逗号分隔。'].join('\n'),
+            { item: rt.queue.byRequestId(ask.request_id), guard: () => rt.pendingAsks.get(chatKey) === ask });
+        }
+        return update('无效操作', '该选项不存在');
       }
-      const had = this.#stopRequest(rt, requestId);
-      if (reqId) {
-        await rt.conn?.updateTemplateCard(reqId, buildResultCard({
-          taskId,
-          title: had ? '已停止' : '已结束',
-          desc: had ? '本次任务已停止' : '该任务已经结束',
-        }));
-      }
-      return;
+      const parsed = ask.multi ? multiReply(ask.options, indices) :
+        { answer: ask.options[indices[0]], optionIndex: indices[0] };
+      this.#settleAsk(rt, chatKey, ask, parsed);
+      return update('已回复', '选择：' + parsed.answer, false);
     }
-
-    // 过期/未知卡片
-    if (reqId && taskId) {
-      await rt.conn?.updateTemplateCard(reqId, buildResultCard({ taskId, title: '已失效', desc: '该操作已过期' }));
-    }
-    this.log.info(`[${rt.meta.name}] 收到未知卡片事件（task=${maskId(taskId, 6, 4)}）。`);
+    if (eventKey !== 'stop') return update('无效操作', '该操作不可用');
+    const stopping = this.#stopRequest(rt, stop.request_id);
+    if (!stopping) return update('已结束', '该任务已经结束');
+    const { title, detail } = await stopping;
+    return update(title, detail, false);
   }
 
   #stopRequest(rt, requestId) {
     const item = rt.queue.byRequestId(requestId);
     if (!item) return false;
+    const target = { runId: rt.watches.get(requestId)?.runId, receivedAt: item.received_at };
     rt.queue.remove(requestId);
     this.#cancelPendingAskForRequest(rt, requestId, '任务已停止');
-    const stopTaskId = item.stream?.stopTaskId;
-    if (stopTaskId) rt.stopCards?.delete(stopTaskId);
+    this.#clearStopCard(rt, item);
     this.#rememberTombstone(requestId);
     rt.progressAt.delete(requestId);
     this.log.info(`[${rt.meta.name}] 用户停止了任务 ${requestId.slice(0, 12)}…`);
     this.#broadcastStatus();
-    // 后台尽力取消对应的 Orca 自动化运行（不阻塞卡片更新，按 request_id 精确匹配）
-    this.#cancelAutomationRunBestEffort(rt, requestId).catch(() => {});
+    rt.dispatches.get(requestId)?.abort();
+    const stopping = this.#stopOutcome(rt, item, target);
+    stopping.then(({ text }) => this.#replyFinal(rt, item, text)).catch(() => {});
     this.drain(rt).catch(() => {});
-    return true;
+    return stopping;
   }
 
-  async #cancelAutomationRunBestEffort(rt, requestId) {
-    try { await this.cancelRunImpl(rt, requestId); } catch { /* 尽力而为 */ }
+  async #stopOutcome(rt, item, target) {
+    if (item.state === 'pending') return { title: '已取消', detail: '已从队列移除', text: '⏹ 已取消本次排队任务。' };
+    if (item.delivery) return { title: '已停止发送', detail: '不再重试本次答复', text: '⏹ 已停止发送本次答复。' };
+    // Respond inside WeCom's card update window even if Orca is temporarily unavailable.
+    let timer;
+    try {
+      const cancelled = await Promise.race([
+        this.cancelRunImpl(rt, item.request_id, target),
+        new Promise((resolve) => { timer = this.timers.setTimeout(() => resolve(false), 2800); }),
+      ]);
+      if (cancelled === true) {
+        return { title: '已停止', detail: 'Orca 已确认停止本轮任务', text: '⏹ Orca 已确认停止本轮任务。' };
+      }
+    } catch { /* A local stop never proves the remote turn was cancelled. */ }
+    finally { if (timer != null) this.timers.clearTimeout(timer); }
+    return { title: '已停止接收', detail: '请在 Orca 核对任务状态', text: '⏹ 已停止接收本次回复。未能确认后台任务已停止，请在 Orca 核对。' };
   }
 
-  async #cancelAutomationRunDefault(rt, requestId) {
-    const automationId = rt.meta.automationId;
-    if (!automationId || typeof cliApiDefault.runOrcaCli !== 'function') return;
-    const parsed = await cliApiDefault.runOrcaCli(this.cliPath, ['automations', 'runs', '--id', automationId, '--limit', '10', '--json'], { timeoutMs: 8000 });
-    const runs = parsed?.result?.runs ?? parsed?.runs ?? [];
-    const activeStates = /^(running|queued|starting|dispatched|in_progress)$/i;
-    const active = runs.find((r) =>
-      activeStates.test(String(r?.status ?? r?.state ?? '')) &&
-      (r?.event?.subject === requestId || String(r?.event?.text ?? '').includes(requestId))
-    );
-    if (!active?.id) return;
-    await this.rpcCall('automation.cancelRun', { automationId, runId: active.id }).catch(() => {});
+  #mayShowPrompt(rt, item) {
+    return !this.stopped && !rt.removing && !rt.savingAccess && rt.meta.nativePrompts === true &&
+      rt.meta.pairedOwner === true && isAllowedSender(rt.meta, item.sender_id) &&
+      (item.sender_id === rt.meta.ownerUserId || rt.meta.approveAllMembers ||
+        rt.meta.approvalUsers.includes(item.sender_id)) &&
+      rt.queue.byRequestId(item.request_id) === item && !item.delivery && !rt.settling.has(item.request_id);
+  }
+
+  #forgetPrompt(rt, watch, item) {
+    if (!watch) return;
+    if (watch.session?.step) rt.promptCards.delete(watch.session.step.taskId);
+    if (watch.waitAt != null) item.waitedMs = (item.waitedMs || 0) + Math.max(0, this.now() - watch.waitAt);
+    delete watch.waitAt;
+    delete watch.session;
+    delete watch.notice;
+    delete watch.key;
+    delete watch.refreshAt;
+    delete watch.accepted;
+  }
+
+  #promptActive(rt, session) {
+    const { item, watch } = session;
+    return watch.session === session && rt.watches.get(item.request_id) === watch && this.#mayShowPrompt(rt, item);
+  }
+
+  async #presentStep(rt, session) {
+    const { item, chatKey, shown, answers } = session;
+    const step = promptStep(shown, answers);
+    session.step = step;
+    const guard = () => this.#promptActive(rt, session) && session.step === step;
+    const send = (text) => this.#sendToChat(rt, chatKey, text, { item, guard });
+    const sendDetails = async () => {
+      // Show the complete text before binding any decision, even when a card needs numbered labels.
+      const detail = step.detail;
+      const title = step.heading + (item.chat_type === 'group' ? ' · 群聊任务' : '');
+      if (Buffer.byteLength(detail) > 3500 || detail.includes('```')) {
+        const file = await this.#sendFileBuffer(rt, chatKey, Buffer.from(detail), 'orca-' + step.code + '.txt', item, guard);
+        if (!guard()) return false;
+        if (file.ok) return (await send(title + '\n请先查看上方同编号的完整附件。\n' + step.instructions))?.ok;
+      }
+      // Separate fenced blocks preserve indentation, code and line breaks in long messages.
+      const blocks = splitText(detail.replaceAll('```', '``\u200b`'), { maxLen: 3400, maxSegments: Infinity });
+      if (blocks.length === 1) {
+        const message = title + '\n```\n' + blocks[0] + '\n```\n' + step.instructions;
+        if (Buffer.byteLength(message) <= 4000) return (await send(message))?.ok;
+      }
+      for (const block of blocks) {
+        if (!(await send(title + '\n```\n' + block + '\n```'))?.ok) return false;
+      }
+      return (await send(step.instructions))?.ok;
+    };
+    if (!guard()) return false;
+    if (!step.compact && !(await sendDetails())) return false;
+    if (!guard()) return false;
+    rt.promptCards.set(step.taskId, session);
+    if (!step.card) return true;
+    const sent = await rt.conn.sendTemplateCard(chatIdOf(chatKey), step.card).catch(() => null);
+    if (sent?.ok || !guard() || !rt.promptCards.has(step.taskId)) return true;
+    if (!step.compact || await sendDetails()) return true;
+    rt.promptCards.delete(step.taskId);
+    return false;
+  }
+
+  async #answerPrompt(rt, session, input, respond) {
+    const { item, watch, step, shown, chatKey } = session;
+    if (!this.#promptActive(rt, session) || rt.promptCards.get(step.taskId) !== session) {
+      return respond('已失效', '请查看最新问题');
+    }
+    const choice = stepChoice(step, input);
+    if (!choice) return respond('未收到有效选择', step.instructions);
+    const answers = choice.restart ? [] : [...session.answers, choice];
+    const more = !step.approval && answers.length < shown.questions.length;
+    if (!step.approval && !more && !answers.some((a) => a.optionIds.length || a.other !== undefined || a.attachments?.length)) {
+      return respond('请至少回答一题', '可私聊发送「重答 ' + step.code + '」重新选择');
+    }
+    // Claim this step before the first await. Late or duplicate events cannot answer the next question.
+    rt.promptCards.delete(step.taskId);
+    session.busy = true;
+    try {
+      if (more) {
+        session.answers = answers;
+        await respond(choice.restart ? '已重新开始' : '已记录', '全部答完后统一提交');
+        if (await this.#presentStep(rt, session)) return;
+        if (this.#promptActive(rt, session)) {
+          watch.refreshAt = 0;
+          delete watch.session;
+          await this.#sendToChat(rt, chatKey, '下一题暂时未送达，将重新获取问题。', { item });
+        }
+        return;
+      }
+      const decision = submitPrompt(this.rpcCall, rt.meta, item.request_id, shown,
+        step.approval ? choice : { answers }, () => this.#promptActive(rt, session)).catch(() => false);
+      let timer;
+      const early = await Promise.race([decision, new Promise((resolve) => {
+        timer = this.timers.setTimeout(() => resolve(null), 2800);
+      })]);
+      this.timers.clearTimeout(timer);
+      if (early === null) await respond('正在核实', '请等待 Orca 确认');
+      const accepted = await decision;
+      if (accepted) watch.accepted = shown;
+      if (watch.session === session) {
+        delete watch.session;
+        watch.refreshAt = 0;
+      }
+      const detail = accepted ? 'Orca 已收到选择' : '未确认提交，问题可能已变化。请查看最新消息或在 Orca 核对。';
+      if (early !== null) return respond(accepted ? '已回复' : '未能确认', detail);
+      if (!this.stopped && !rt.removing && isAllowedSender(rt.meta, item.sender_id)) {
+        await this.#sendToChat(rt, chatKey, detail);
+      }
+    } finally {
+      session.busy = false;
+    }
+  }
+
+  async #watchRun(rt, item, expiring = false) {
+    const id = item.request_id;
+    if (!rt.meta.automationId || !rt.meta.hookId || (!expiring && !rt.conn?.online) || item.state !== 'dispatched' ||
+        item.delivery || rt.settling.has(id) || rt.pendingAsks.has(item.chat_key)) return;
+    const watch = rt.watches.get(id) ?? {};
+    if (watch.busy || watch.retryAt > this.now()) return;
+    rt.watches.set(id, watch);
+    const active = () => !this.stopped && !rt.removing && rt.watches.get(id) === watch &&
+      rt.queue.byRequestId(id) === item && !item.delivery && !rt.settling.has(id) && !rt.pendingAsks.has(item.chat_key);
+    const previousKey = watch.key;
+    watch.busy = true;
+    try {
+      const run = await lookupRun(this.rpcCall, rt.meta, id, watch.runId, item.received_at);
+      if (!active() || !run) return;
+      watch.runId = run.id;
+      const key = waitingKey(run);
+      if (key !== watch.key) this.#forgetPrompt(rt, watch, item);
+      if (!key) {
+        if (expiring && await isRunningTurn(this.rpcCall, rt.meta, run)) {
+          if (!active()) return;
+          item.lastActivityAt = this.now();
+        }
+        if (run.status === 'dispatched' && item.stream?.supported && !rt.updates.has(id) &&
+            this.now() - item.dispatched_at >= 15000 && this.now() - item.stream.startedAt < STREAM_SAFE_MS) {
+          await this.onProgress({ request_id: id, text: 'Orca 已接手，正在处理…' }, false);
+        }
+        if (run.status === 'dispatch_failed' || run.status?.startsWith('skipped_')) {
+          await this.finishItem(rt, id, { notifyText: 'Orca 未能执行本次任务，请在自动化运行记录中查看原因。' });
+        } else if (run.status === 'completed') {
+          watch.completedAt ??= this.now();
+          if (this.now() - watch.completedAt >= 5000 && item.localRequest && item.readLocally &&
+              canAsk(rt.meta, item.sender_id, item.chat_key)) {
+            const reply = await finalRunReply(this.rpcCall, rt.meta, run, id).catch(() => null);
+            if (!active()) return;
+            if (reply && !this.#containsSecret(rt, reply) && !rt.savingAccess && canAsk(rt.meta, item.sender_id, item.chat_key)) {
+              const sent = await this.onComplete({ request_id: id, answer: reply });
+              if (sent.ok) return;
+            }
+          }
+          if (this.now() - watch.completedAt >= 15000 && active()) {
+            await this.finishItem(rt, id, { notifyText: 'Orca 任务已结束，但未回传答复。请在 Orca 查看本次运行记录。' });
+          }
+        }
+        return;
+      }
+      watch.key = key;
+      // A current host prompt stays actionable while the host is still waiting,
+      // even when a restarted worker first sees the request after its idle deadline.
+      item.lastActivityAt = this.now();
+      watch.waitAt ??= this.now();
+      if (!rt.conn?.online || watch.session?.busy || watch.refreshAt > this.now()) return;
+      watch.refreshAt = this.now() + 15000;
+      let delivered = false;
+      if (this.#mayShowPrompt(rt, item)) {
+        const shown = await readPrompt(this.rpcCall, rt.meta, run).catch(() => null);
+        if (!active() || watch.session?.busy) return;
+        if (shown && this.#mayShowPrompt(rt, item)) {
+          const prior = watch.session?.shown ?? watch.accepted;
+          if (prior && JSON.stringify(prior) === JSON.stringify(shown)) return;
+          if (watch.session?.step) rt.promptCards.delete(watch.session.step.taskId);
+          delete watch.session;
+          const chatKey = 'single:' + item.sender_id;
+          const session = { item, watch, shown, chatKey, answers: [] };
+          // Never send the connector's own credentials to a chat, even as part of a tool preview.
+          if (!this.#containsSecret(rt, JSON.stringify(shown))) {
+            watch.session = session;
+            delivered = await this.#presentStep(rt, session);
+            if (!active()) return;
+            if (!delivered && watch.session === session) delete watch.session;
+          }
+          if (delivered && item.chat_type !== 'group') {
+            watch.notice = true;
+            return;
+          }
+        }
+      }
+      if (watch.notice) return;
+      // A group grant can ask, but only an individually authorized requester sees the private details.
+      const message = delivered ? 'Orca 需要确认，已私聊通知发起人。' : '本次任务需要确认，请在 Orca 中处理后继续。';
+      const sent = await this.#sendToChat(rt, item.chat_key, message, { item });
+      watch.notice = Boolean(sent?.ok);
+    } catch {
+      // Older Orca versions still handle MCP tools. Avoid polling an unavailable method every tick.
+      watch.retryAt = this.now() + 30000;
+    } finally {
+      watch.busy = false;
+      if (previousKey !== watch.key && active()) this.#broadcastStatus();
+    }
   }
 
   async #seenOnce(rt, msgid) {
@@ -1237,7 +1602,8 @@ export class Bridge {
     // 持久化不阻塞热路径；内存表已生效，崩溃最多丢失最近未落盘的去重记录
     const t = this.now();
     for (const [key, ts] of rt.dedupe) if (t - ts > DEDUPE_RETENTION_MS) rt.dedupe.delete(key);
-    const rows = [...rt.dedupe.entries()].slice(-MAX_DEDUPE_ENTRIES);
+    while (rt.dedupe.size > MAX_DEDUPE_ENTRIES) rt.dedupe.delete(rt.dedupe.keys().next().value);
+    const rows = recentEntries([...rt.dedupe.entries()]);
     this.#enqueueStorageWrite(
       this.dedupePersistChains,
       rt.meta.id,
@@ -1274,7 +1640,7 @@ export class Bridge {
   // ------------------------------------------------------------ 派发
 
   async drain(rt) {
-    if (this.stopped) return;
+    if (this.stopped || rt.removing || rt.savingAccess) return;
     if (!rt.conn?.online) return;
     rt.queue.concurrency = this.settings.queueConcurrency;
     await this.loadDedupe(rt);
@@ -1282,7 +1648,7 @@ export class Bridge {
     for (const item of items) {
       this.dispatchOne(rt, item.request_id).catch((err) => {
         this.log.error(`[${rt.meta.name}] 派发 ${item.request_id.slice(0, 12)}… 异常：${formatError(err)}`);
-        this.finishItem(rt, item.request_id, { notifyText: `⚠️ 无法把消息交给 Orca Bot：${formatError(err)}` });
+        this.finishItem(rt, item.request_id, { notifyText: '⚠️ 无法把消息交给 Orca Bot，请在连接面板查看日志。' });
       });
     }
   }
@@ -1290,29 +1656,41 @@ export class Bridge {
   async dispatchOne(rt, requestId) {
     const item = rt.queue.byRequestId(requestId);
     if (!item || item.state !== 'pending') return;
+    if (!canAsk(rt.meta, item.sender_id, item.chat_key)) {
+      await this.finishItem(rt, requestId, { notifyText: '提问授权已变更，本次排队任务已取消。' });
+      return;
+    }
     if (!rt.webhookUrl) {
       this.log.error(`[${rt.meta.name}] Webhook URL 缺失，${requestId.slice(0, 12)}… 直接失败。`);
       await this.finishItem(rt, requestId, { notifyText: '⚠️ 无法把消息交给 Orca Bot：该连接没有配置 Webhook URL' });
       return;
     }
+    item.localRequest = rt.meta.localRequest === true;
     rt.queue.markDispatching(requestId);
     item.bot_label = item.bot_label || rt.meta.orcaBotName || rt.meta.name;
-    const payload = buildDispatchPayload(item, await this.#historyFor(rt, item.chat_key));
+    await rt.queue.lastSave;
+    const payload = item.localRequest ? { request_id: requestId } :
+      buildDispatchPayload(item, await this.#historyFor(rt, item.chat_key));
+    if (this.stopped || rt.removing || !rt.queue.byRequestId(requestId)) return;
+    const dispatch = new AbortController();
+    rt.dispatches.set(requestId, dispatch);
     const result = await postToBotWebhook(rt.webhookUrl, payload, {
-      fetchImpl: this.fetchImpl,
+      fetchImpl: this.fetchImpl, signal: dispatch.signal,
       onAttempt: (n, total) => {
         if (n > 1) this.log.warn(`[${rt.meta.name}] webhook 第 ${n}/${total} 次尝试（${requestId.slice(0, 12)}…）`);
       },
     });
+    rt.dispatches.delete(requestId);
+    if (this.stopped || rt.removing || !rt.queue.byRequestId(requestId) || item.delivery) return;
     if (result.ok) {
       rt.queue.markDispatched(requestId);
-      this.log.info(`[${rt.meta.name}] 已派发给 Orca Bot「${rt.meta.orcaBotName || '—'}」：${requestId.slice(0, 12)}…（${item.chat_key}）`);
+      this.log.info(`[${rt.meta.name}] 已派发给 Orca Bot「${rt.meta.orcaBotName || '—'}」：${requestId.slice(0, 12)}…（${item.chat_type}）`);
       this.#broadcastStatus();
       return;
     }
     this.log.error(`[${rt.meta.name}] ${describeDispatchResult(result, rt.webhookUrl)}`);
     await this.finishItem(rt, requestId, {
-      notifyText: `⚠️ 无法把消息交给 Orca Bot：${redact(result.error)}`,
+      notifyText: '⚠️ 无法把消息交给 Orca Bot，请在连接面板检查 Webhook 和网络状态。',
     });
   }
 
@@ -1323,7 +1701,9 @@ export class Bridge {
     this.#clearStopCard(rt, item);
     this.#cancelPendingAskForRequest(rt, requestId, '请求已结束');
     if (logText) this.log.info(`[${rt.meta.name}] ${logText}`);
-    if (notifyText) await this.#sendToChat(rt, item.chat_key, notifyText);
+    this.#rememberTombstone(requestId);
+    rt.progressAt.delete(requestId);
+    if (notifyText) await this.#replyFinal(rt, item, notifyText);
     this.#broadcastStatus();
     this.drain(rt).catch(() => {});
   }
@@ -1332,6 +1712,11 @@ export class Bridge {
 
   async #historyTable(rt) {
     if (rt.history instanceof Map) return rt.history;
+    rt.historyLoading ??= this.#loadHistory(rt);
+    return rt.historyLoading;
+  }
+
+  async #loadHistory(rt) {
     const table = new Map();
     try {
       const saved = await this.orca.storage.get(K.HISTORY_PREFIX + rt.meta.id);
@@ -1355,14 +1740,16 @@ export class Bridge {
 
   async #historyFor(rt, chatKey) {
     const table = await this.#historyTable(rt);
-    return buildHistory(table.get(chatKey) ?? []);
+    return buildHistory(table.get(chatKey) ?? [], rt.meta.localRequest ? undefined : LEGACY_HISTORY);
   }
 
   async #appendHistory(rt, chatKey, { user = '', assistant = '', at } = {}) {
     if (!rt || rt.removing || !this.conns.has(rt.meta.id) || !chatKey) return;
     if (!user && !assistant) return;
     const table = await this.#historyTable(rt);
-    table.set(chatKey, appendRound(table.get(chatKey) ?? [], { user, assistant, at: at || isoNow(this.now()) }));
+    const rounds = appendRound(table.get(chatKey) ?? [], { user, assistant, at: at || isoNow(this.now()) });
+    table.delete(chatKey);
+    table.set(chatKey, rounds);
     // 只保留最近活跃的 200 个会话，避免历史表无限增长
     if (table.size > 200) {
       for (const key of table.keys()) {
@@ -1375,7 +1762,7 @@ export class Bridge {
       this.historyPersistChains,
       rt.meta.id,
       K.HISTORY_PREFIX + rt.meta.id,
-      jsonSafe(Object.fromEntries(table)),
+      jsonSafe(Object.fromEntries(recentEntries([...table.entries()]))),
       () => this.conns.has(rt.meta.id) && !rt.removing,
     ).catch((err) => {
       this.log.warn(`[${rt.meta.name}] 保存会话历史失败：${formatError(err)}`);
@@ -1415,122 +1802,240 @@ export class Bridge {
     return false;
   }
 
-  async onProgress({ request_id, text, stage }) {
+  async onReadRequest({ request_id }) {
+    if (request_id?.startsWith('req_test_') && this.#isTombstoned(request_id)) {
+      return { ok: true, extra: { test: true, closed: true } };
+    }
+    const hit = this.#itemByRequestId(request_id);
+    if (!hit || this.stopped) return { ...UNKNOWN_REQUEST };
+    const { item, rt } = hit;
+    const allowed = () => !rt.removing && !rt.savingAccess && !item.delivery &&
+      rt.queue.byRequestId(request_id) === item && ['dispatching', 'dispatched'].includes(item.state) &&
+      canAsk(rt.meta, item.sender_id, item.chat_key);
+    if (!allowed()) return { ...UNKNOWN_REQUEST };
+    const outbox = this.#outboxFor(item);
+    const history = await this.#historyFor(rt, item.chat_key);
+    await fs.mkdir(outbox, { recursive: true, mode: 0o700 });
+    if (!allowed()) return { ...UNKNOWN_REQUEST };
+    if (item.localRequest && !item.readLocally) {
+      item.readLocally = true;
+      rt.queue.save().catch(() => {});
+    }
+    return { ok: true, extra: { ...buildDispatchPayload(item, history), outbox } };
+  }
+
+  async onProgress({ request_id, text, stage }, fromBot = true) {
     const hit = this.#itemByRequestId(request_id);
     if (!hit) {
       if (this.#isTombstoned(request_id)) return { ok: true, extra: { duplicate: true, pushed: false } };
       return { ...UNKNOWN_REQUEST };
     }
     const { rt, item } = hit;
+    if (fromBot && String(text ?? '').trim()) item.lastActivityAt = this.now();
+    if (!this.settings.pushProgress || item.delivery || rt.settling.has(request_id)) {
+      return { ok: true, extra: { pushed: false } };
+    }
     const label = stage ? `[${String(stage).slice(0, 40)}] ` : '';
-    const snippet = String(text ?? '').trim().slice(0, 3200);
-    this.log.info(`[${rt.meta.name}] 进度 ${request_id.slice(0, 12)}…：${label}${redact(snippet.slice(0, 300))}`);
-    if (!this.settings.pushProgress) return { ok: true, extra: { pushed: false } };
+    const line = (label + String(text ?? '').trim().slice(0, 3200)).trim();
+    const update = rt.updates.get(request_id) ?? { steps: [] };
+    if (!line || line === update.steps.at(-1)) return { ok: true, extra: { pushed: false, duplicate: true } };
+    update.steps.push(line);
+    if (update.steps.length > 20) update.steps.shift();
+    rt.updates.set(request_id, update);
+    return this.#flushProgress(rt, item, update);
+  }
 
-    const now = this.now();
-    const elapsedSec = Math.max(0, Math.round((now - (item.stream?.startedAt || now)) / 1000));
-    if (item.stream) {
-      item.stream.steps ??= [];
-      item.stream.steps.push(`${label}${snippet.slice(0, 160)}`);
-      if (item.stream.steps.length > 8) item.stream.steps.splice(0, item.stream.steps.length - 8);
+  async #flushProgress(rt, item, update) {
+    const id = item.request_id, stream = item.stream;
+    const active = () => !this.stopped && !rt.removing && rt.updates.get(id) === update &&
+      rt.queue.byRequestId(id) === item && !item.delivery && this.settings.pushProgress;
+    if (stream?.ack) await stream.ack;
+    if (!active()) return { ok: true, extra: { pushed: false } };
+    const time = this.now();
+    const useStream = stream?.supported && stream.reqId && time - stream.startedAt < STREAM_SAFE_MS;
+    const elapsed = Math.round(Math.max(0, time - (stream?.startedAt ?? item.enqueued_at)) / 1000);
+    const delay = (rt.progressAt.get(id) ?? -Infinity) +
+      (useStream ? PROGRESS_THROTTLE_STREAM_MS : PROGRESS_THROTTLE_MS) - time;
+    if (delay > 0) {
+      // Coalesce bursts without losing the last step if the Bot goes quiet.
+      if (!update.timer) {
+        update.timer = this.timers.setTimeout(() => {
+          update.timer = null;
+          this.#flushProgress(rt, item, update).catch(() => {});
+        }, delay);
+        update.timer?.unref?.();
+      }
+      return { ok: true, extra: { pushed: false, throttled: true } };
     }
-    const stepLines = item.stream?.steps?.length
-      ? ['', ...item.stream.steps.slice(-8).map((s) => `- ${s}`)]
-      : [];
-    const content = `⏳ ${label}${snippet}${stepLines.join('\n')}\n\n_已用时 ${elapsedSec}s_`;
-    const last = rt.progressAt.get(request_id) ?? 0;
-    if (item.stream?.ack) await item.stream.ack;
-    const streamFresh = item.stream?.startedAt && now - item.stream.startedAt < STREAM_SAFE_MS;
-
-    // 优先用流式占位更新（原地刷新，不刷屏）
-    if (item.stream?.reqId && item.stream.supported === true && streamFresh) {
-      if (now - last < PROGRESS_THROTTLE_STREAM_MS) return { ok: true, extra: { pushed: false, throttled: true } };
-      rt.progressAt.set(request_id, this.now());
-      const r = await rt.conn?.respondStream(item.stream.reqId, item.stream.streamId, content, false);
-      if (r?.ok) return { ok: true, extra: { pushed: true, stream: true } };
-      item.stream.supported = false;
-      this.log.warn(`[${rt.meta.name}] 流式进度更新失败（${r?.errmsg ?? r?.errcode ?? 'unknown'}），改用主动推送。`);
-    } else if (item.stream && !streamFresh) {
-      item.stream.supported = false;
+    if (update.timer) this.timers.clearTimeout(update.timer);
+    update.timer = null;
+    const current = update.steps.at(-1);
+    if (update.sent === current) return { ok: true, extra: { pushed: false, duplicate: true } };
+    rt.progressAt.set(id, time);
+    const previous = update.steps.slice(-6, -1).map((line) => '- ' + line.slice(0, 160));
+    const content = [`⏳ ${current}`, ...previous, `\n_已用时 ${elapsed}s_`].join('\n');
+    if (useStream) {
+      const ack = await rt.conn?.respondStream(stream.reqId, stream.streamId, content, false);
+      if (ack?.ok) {
+        update.sent = current;
+        return { ok: true, extra: { pushed: true, stream: true } };
+      }
+      stream.supported = false;
     }
+    if (!active()) return { ok: true, extra: { pushed: false } };
+    const result = await this.#sendToChat(rt, item.chat_key, content, { item });
+    if (result.ok) update.sent = current;
+    return { ok: true, extra: { pushed: result.ok } };
+  }
 
-    // 降级：主动推送 markdown（20 秒节流）
-    if (now - last < PROGRESS_THROTTLE_MS) return { ok: true, extra: { pushed: false, throttled: true } };
-    rt.progressAt.set(request_id, this.now());
-    const res = await this.#sendToChat(rt, item.chat_key, content);
-    return { ok: true, extra: { pushed: res.ok } };
+  #discardProgress(rt, id) {
+    const update = rt.updates.get(id);
+    if (update?.timer) this.timers.clearTimeout(update.timer);
+    rt.updates.delete(id);
+    rt.progressAt.delete(id);
   }
 
   #clearStopCard(rt, item) {
+    this.#discardProgress(rt, item.request_id);
+    this.#forgetPrompt(rt, rt.watches.get(item.request_id), item);
+    rt.watches.delete(item.request_id);
+    if (item.localRequest && !rt.queue.byRequestId(item.request_id)) {
+      fs.rmdir(this.#outboxFor(item)).catch(() => {}); // Only remove an empty, per-request directory.
+    }
     const taskId = item?.stream?.stopTaskId;
     if (taskId) rt.stopCards?.delete(taskId);
   }
 
-  async #replyFinal(rt, item, content) {
+  async #replyFinal(rt, item, content, checkpoint = null) {
     if (item.stream?.ack) await item.stream.ack;
+    if (checkpoint && rt.queue.byRequestId(item.request_id) !== item) return { ok: false };
     const streamFresh = item.stream?.startedAt && this.now() - item.stream.startedAt < STREAM_SAFE_MS;
-    if (item.stream?.reqId && item.stream.supported === true && streamFresh) {
+    if (item.stream?.reqId && item.stream.supported === true && streamFresh &&
+        !checkpoint?.segment && Buffer.byteLength(content) <= MAX_STREAM_BYTES) {
       const r = await rt.conn?.respondStream(item.stream.reqId, item.stream.streamId, content, true);
       if (r?.ok) { this.#clearStopCard(rt, item); return { ok: true, via: 'stream' }; }
       item.stream.supported = false;
-      this.log.warn(`[${rt.meta.name}] 流式最终回复失败（${r?.errmsg ?? r?.errcode ?? 'unknown'}），改用主动推送。`);
+      this.log.warn(`[${rt.meta.name}] 流式最终回复未确认，改用主动推送。`);
     }
-    const out = await this.#sendToChat(rt, item.chat_key, content);
-    if (out.ok) this.#clearStopCard(rt, item);
+    const out = await this.#sendToChat(rt, item.chat_key, content, checkpoint ? { item, checkpoint } : {});
+    if (out.ok) {
+      if (item.stream?.reqId && item.stream.supported && streamFresh && Buffer.byteLength(content) > MAX_STREAM_BYTES) {
+        await rt.conn?.respondStream(item.stream.reqId, item.stream.streamId, '完整答复已分段发送。', true).catch(() => {});
+      }
+      this.#clearStopCard(rt, item);
+    }
     return out;
   }
 
   async onComplete({ request_id, answer, files }) {
-    const hit = this.#itemByRequestId(request_id);
-    if (!hit) {
-      if (this.#isTombstoned(request_id)) return { ok: true, extra: { duplicate: true } };
-      return { ...UNKNOWN_REQUEST };
-    }
-    const { rt, item } = hit;
-    if (!this.#claimSettlement(rt, request_id)) return { ok: true, extra: { duplicate: true, pending: true } };
-    const raw = String(answer ?? '').trim() || '（Bot 没有返回内容）';
-    const filePaths = Array.isArray(files)
-      ? files.map((f) => String(f ?? '').trim()).filter(Boolean).slice(0, 10)
-      : [];
-    for (const p of filePaths) {
-      const sentFile = await this.#sendFileToChat(rt, item.chat_key, p);
-      if (!sentFile.ok) {
-        const reason = redact(sentFile.error || '未知原因');
-        this.log.error(`[${rt.meta.name}] 发送文件失败：${reason}`);
-        this.#releaseSettlement(rt, request_id);
-        return { ok: false, status: 502, error: `发送文件失败：${reason}` };
+    return this.#acceptResult(request_id, {
+      kind: 'answer', raw: String(answer ?? '').trim() || '（Bot 没有返回内容）',
+      files: Array.isArray(files) ? files.map((f) => String(f ?? '').trim()).filter(Boolean) : [],
+    });
+  }
+
+  async onFail({ request_id, error }) {
+    return this.#acceptResult(request_id, {
+      kind: 'error', raw: `❌ 处理失败：${redact(String(error ?? '未知错误').slice(0, 2000))}`, files: [],
+    });
+  }
+
+  async #acceptResult(requestId, result) {
+    const hit = this.#itemByRequestId(requestId);
+    if (!hit) return this.#isTombstoned(requestId) ? { ok: true, extra: { duplicate: true } } : { ...UNKNOWN_REQUEST };
+    const { item, rt } = hit;
+    if (item.delivery || !this.#claimSettlement(rt, requestId)) return { ok: true, extra: { duplicate: true, pending: true } };
+    try {
+      const files = [];
+      for (const p of result.files) {
+        const file = await this.#resolveAllowedOutboundPath(p, item);
+        if (file.error) return { ok: false, status: 400, error: file.error };
+        files.push(file);
       }
-    }
-    let text = raw;
-    if (raw.length > MAX_ANSWER_CHARS || Buffer.byteLength(raw, 'utf8') > MAX_STREAM_BYTES) {
-      // 长回复：发送 reply.md 附件 + 摘要文本（对标飞书 >24KB 的处理），避免流式字节上限截断
-      const fres = await this.#sendFileBuffer(rt, item.chat_key, Buffer.from(raw, 'utf8'), 'reply.md');
-      if (!fres.ok) {
-        const reason = redact(fres.error || '未知原因');
-        this.log.error(`[${rt.meta.name}] 发送 reply.md 失败：${reason}`);
-        this.#releaseSettlement(rt, request_id);
-        return { ok: false, status: 502, error: `发送长回复附件失败：${reason}` };
+      if (rt.removing || rt.queue.byRequestId(requestId) !== item) return { ...UNKNOWN_REQUEST };
+      item.delivery = {
+        kind: result.kind, raw: result.raw, files, nextFile: 0, segment: 0,
+        created: this.now(), attempts: 0, retryAt: 0,
+      };
+      item.state = 'dispatched';
+      try { await rt.queue.save(); } catch {
+        delete item.delivery;
+        return { ok: false, status: 503, error: '无法保存待发送答复，请稍后重试。' };
       }
-      text = `${raw.slice(0, 1200)}\n\n…（完整答复较长，已作为 reply.md 附件发送）`;
+      this.#cancelPendingAskForRequest(rt, requestId, '请求已结束');
+      this.#discardProgress(rt, requestId);
+      this.#forgetPrompt(rt, rt.watches.get(requestId), item);
+      if (!rt.conn?.online) this.#broadcastStatus();
+      return await this.#deliver(rt, item);
+    } finally {
+      this.#releaseSettlement(rt, requestId);
     }
-    this.log.info(`[${rt.meta.name}] 回传结果 ${request_id.slice(0, 12)}…（${raw.length} 字${filePaths.length ? ` + ${filePaths.length} 个文件` : ''}）`);
-    const r = await this.#replyFinal(rt, item, text);
-    if (!r.ok) {
-      const reason = redact(r.error || '未知原因');
-      this.log.error(`[${rt.meta.name}] 回传企微失败，答案已保留在队列里等超时处理：${reason}（${item.chat_key}）`);
-      this.#releaseSettlement(rt, request_id);
-      return { ok: false, status: 502, error: `回传企微失败：${reason}` };
+  }
+
+  #resumeDeliveries(rt, reconnected = false) {
+    for (const item of rt.queue.items) {
+      const d = item.delivery;
+      if (!d || this.stopped || rt.removing || rt.settling.has(item.request_id)) continue;
+      if (this.now() - d.created > TOMBSTONE_TTL_MS) {
+        this.finishItem(rt, item.request_id, { notifyText: '答复超过 24 小时仍未送达，请到 Orca 查看任务结果。' }).catch(() => {});
+        continue;
+      }
+      if (!rt.conn?.online || (!reconnected && d.retryAt > this.now()) || !this.#claimSettlement(rt, item.request_id)) continue;
+      this.#deliver(rt, item).catch(() => {}).finally(() => this.#releaseSettlement(rt, item.request_id));
     }
-    rt.queue.remove(request_id);
-    rt.progressAt.delete(request_id);
-    this.#clearStopCard(rt, item);
-    this.#cancelPendingAskForRequest(rt, request_id, '请求已完成');
-    this.#rememberTombstone(request_id);
-    this.#releaseSettlement(rt, request_id);
-    await this.#appendHistory(rt, item.chat_key, { user: item.text, assistant: text, at: item.received_at });
-    this.#broadcastStatus();
-    this.drain(rt).catch(() => {});
-    return { ok: true };
+  }
+
+  async #deliver(rt, item) {
+    const id = item.request_id, d = item.delivery;
+    const active = () => !this.stopped && !rt.removing && rt.queue.byRequestId(id) === item;
+    try {
+      if (!active() || !rt.conn?.online) return { ok: true, extra: { queued: true } };
+      while (d.nextFile < d.files.length) {
+        const file = d.files[d.nextFile];
+        const sent = await this.#sendFileToChat(rt, item, file.path, undefined, file);
+        if (!active()) return { ok: true, extra: { closed: true } };
+        if (sent.permanent) {
+          d.missing = (d.missing ?? 0) + 1;
+        } else if (!sent.ok) throw new Error('附件发送失败');
+        d.nextFile++;
+        await rt.queue.save();
+      }
+      let text = d.raw;
+      if (Buffer.byteLength(text) > MAX_STREAM_BYTES) {
+        if (!d.longSent && !d.asText) {
+          const sent = await this.#sendFileBuffer(rt, item.chat_key, Buffer.from(text), 'reply.md', item);
+          if (!active()) return { ok: true, extra: { closed: true } };
+          if (sent.ok) d.longSent = true;
+          else d.asText = true;
+          // Persist the chosen format. A retry must resume the same numbered segments.
+          await rt.queue.save();
+        }
+        if (d.longSent) text = `${Array.from(text).slice(0, 1200).join('')}\n\n…（完整答复较长，已作为 reply.md 附件发送）`;
+      }
+      if (d.missing) text += `\n\n有 ${d.missing} 个文件已失效或变更，请在 Orca 查看。`;
+      if (!active()) return { ok: true, extra: { closed: true } };
+      const sent = await this.#replyFinal(rt, item, text, d);
+      if (!sent?.ok) throw new Error('回复未确认');
+      if (!active()) return { ok: true, extra: { closed: true } };
+      rt.queue.remove(id);
+      rt.progressAt.delete(id);
+      this.#clearStopCard(rt, item);
+      this.#rememberTombstone(id);
+      await this.#appendHistory(rt, item.chat_key, { user: item.text, assistant: d.kind === 'answer' ? d.raw : '', at: item.received_at });
+      this.#broadcastStatus();
+      this.drain(rt).catch(() => {});
+      return { ok: true };
+    } catch {
+      if (!active()) return { ok: true, extra: { closed: true } };
+      d.attempts++;
+      d.retryAt = this.now() + Math.min(60000, 5000 * 2 ** Math.min(d.attempts - 1, 4));
+      await rt.queue.save().catch(() => {});
+      if (d.attempts === 1) {
+        this.log.warn(`[${rt.meta.name}] 企微尚未确认送达，已保存答复，稍后自动重试。`);
+        this.#broadcastStatus();
+      }
+      return { ok: true, extra: { queued: true } };
+    }
   }
 
   async onSendFile({ request_id, path: filePath, name }) {
@@ -1540,55 +2045,30 @@ export class Bridge {
       return { ...UNKNOWN_REQUEST };
     }
     const { rt, item } = hit;
-    const res = await this.#sendFileToChat(rt, item.chat_key, filePath, name);
+    if (item.delivery || rt.settling.has(request_id)) return { ok: false, status: 409, error: '请求正在结束' };
+    const res = await this.#sendFileToChat(rt, item, filePath, name);
     if (!res.ok) return { ok: false, status: 502, error: `发送文件失败：${redact(res.error || '未知原因')}` };
-    this.log.info(`[${rt.meta.name}] 已发送文件（${res.type}，${res.name}）`);
+    this.log.info(`[${rt.meta.name}] 已发送文件（${res.type}）`);
     return { ok: true, extra: { type: res.type, name: res.name } };
   }
 
-  async onFail({ request_id, error }) {
-    const hit = this.#itemByRequestId(request_id);
-    if (!hit) {
-      if (this.#isTombstoned(request_id)) return { ok: true, extra: { duplicate: true } };
-      return { ...UNKNOWN_REQUEST };
-    }
-    const { rt, item } = hit;
-    if (!this.#claimSettlement(rt, request_id)) return { ok: true, extra: { duplicate: true, pending: true } };
-    const msg = `❌ 处理失败：${redact(String(error ?? '未知错误').slice(0, 2000))}`;
-    this.log.warn(`[${rt.meta.name}] 请求失败 ${request_id.slice(0, 12)}…：${redact(String(error ?? ''))}`);
-    const r = await this.#replyFinal(rt, item, msg);
-    if (!r.ok) {
-      const reason = redact(r.error || '未知原因');
-      this.log.error(`[${rt.meta.name}] 失败提示发送失败，队列项保留等超时处理：${reason}（${item.chat_key}）`);
-      this.#releaseSettlement(rt, request_id);
-      return { ok: false, status: 502, error: `回传企微失败：${reason}` };
-    }
-    rt.queue.remove(request_id);
-    rt.progressAt.delete(request_id);
-    this.#clearStopCard(rt, item);
-    this.#cancelPendingAskForRequest(rt, request_id, '请求已失败结束');
-    this.#rememberTombstone(request_id);
-    this.#releaseSettlement(rt, request_id);
-    await this.#appendHistory(rt, item.chat_key, { user: item.text, at: item.received_at });
-    this.#broadcastStatus();
-    this.drain(rt).catch(() => {});
-    return { ok: true };
-  }
-
-  // ------------------------------------------------------------ 提问（wecom_ask）
-
-  async onAsk({ request_id, question, options }) {
+  async onAsk({ request_id, question, options, ask_id, multi_select }) {
     const hit = this.#itemByRequestId(request_id);
     if (!hit) {
       if (this.#isTombstoned(request_id)) return { ok: true, extra: { closed: true, error: '请求已结束' } };
       return { ...UNKNOWN_REQUEST };
     }
     const { rt, item } = hit;
+    const askId = typeof ask_id === 'string' && /^[a-f0-9-]{36}$/.test(ask_id) ? ask_id : null;
+    if (askId && item.lastAsk?.askId === askId) return item.lastAsk.response;
+    const pending = rt.pendingAsks.get(item.chat_key);
+    if (askId && pending?.askId === askId && pending.request_id === request_id) return pending.result;
     const q = String(question ?? '').trim();
     if (!q) return { ok: false, status: 400, error: 'question is required' };
     const opts = Array.isArray(options)
-      ? options.map((o) => String(o ?? '').trim()).filter(Boolean).slice(0, 10)
+      ? options.map((o) => String(o ?? '').trim()).filter(Boolean)
       : [];
+    const multi = multi_select === true && opts.length > 0;
     if (rt.pendingAsks.has(item.chat_key)) {
       return { ok: false, status: 409, error: '当前会话已有一个待回答的问题，请等待用户回复' };
     }
@@ -1598,76 +2078,106 @@ export class Bridge {
       lines.push('');
       opts.forEach((o, i) => lines.push(`${i + 1}. ${o}`));
       lines.push('');
-      lines.push('请回复序号，或直接输入你的答案。');
+      lines.push(multi ? '请回复序号，多项用逗号分隔，例如 1,3。' : '请回复序号，或直接输入你的答案。');
     } else {
       lines.push('');
       lines.push('请直接回复你的答案。');
     }
-    const useCard = opts.length >= 1 && opts.length <= 6;
-    let taskId = null;
-    let sent;
-    if (useCard) {
-      taskId = newTaskId('ask');
-      const card = buildAskCard({ taskId, question: q, options: opts });
-      sent = await rt.conn?.sendTemplateCard(chatIdOf(item.chat_key), card);
-      if (!sent?.ok) {
-        taskId = null;
-        sent = await this.#sendToChat(rt, item.chat_key, lines.join('\n'));
-      }
-    } else {
-      sent = await this.#sendToChat(rt, item.chat_key, lines.join('\n'));
+    if (item.delivery || rt.settling.has(request_id)) {
+      return { ok: false, status: 409, error: '该请求正在结束' };
     }
-    if (!sent?.ok) {
-      this.log.error(`[${rt.meta.name}] 提问消息发送失败：${redact(sent?.error || sent?.errmsg || '未知原因')}`);
-      return { ok: false, status: 502, error: `发送问题失败：${redact(sent?.error || sent?.errmsg || '未知原因')}` };
-    }
-    this.log.info(`[${rt.meta.name}] 已向会话提问 ${request_id.slice(0, 12)}…（选项 ${opts.length} 个${taskId ? '，卡片' : ''}）`);
-
-    return await new Promise((resolve) => {
-      const timeoutMs = this.settings.askTimeoutSec * 1000;
-      const ask = {
-        request_id,
-        options: opts,
-        askedAt: this.now(),
-        taskId,
-        chatKey: item.chat_key,
-        resolve: (result) => {
-          if (result?.ok) resolve({ ok: true, extra: { answer: result.answer, ...(result.optionIndex !== undefined ? { optionIndex: result.optionIndex } : {}) } });
-          else resolve({ ok: false, status: result?.status ?? 408, error: result?.error ?? '用户未回答' });
-        },
-        timer: null,
-      };
-      ask.timer = this.timers.setTimeout(() => {
-        if (rt.pendingAsks.get(item.chat_key) === ask) {
-          rt.pendingAsks.delete(item.chat_key);
-          if (taskId) rt.asksByTask?.delete(taskId);
-          this.log.warn(`[${rt.meta.name}] 提问等待超时（${this.settings.askTimeoutSec}s）：${request_id.slice(0, 12)}…`);
-          ask.resolve({ ok: false, status: 408, error: `用户未在 ${this.settings.askTimeoutSec} 秒内回答` });
-        }
-      }, timeoutMs);
-      ask.timer?.unref?.();
-      rt.pendingAsks.set(item.chat_key, ask);
-      if (taskId) rt.asksByTask?.set(taskId, { chatKey: item.chat_key, ask });
+    const chatKey = item.chat_key;
+    const fits = multi ? q.length <= 30 && opts.length <= 20 && new Set(opts).size === opts.length &&
+      opts.every((label) => label.length <= 11 && !/[\r\n]/.test(label)) : fitsAskCard(q, opts);
+    const taskId = fits ? newTaskId('ask') : null;
+    const ask = this.#trackAsk(rt, item, {
+      askId, options: opts, multi, askedAt: this.now(), timeoutSec: this.settings.askTimeoutSec, taskId,
     });
+    const send = async () => {
+      if (askId) {
+        await rt.queue.save();
+        if (this.stopped || rt.pendingAsks.get(chatKey) !== ask) return;
+      }
+      if (taskId) {
+        const card = multi ? buildVoteCard({ taskId, question: q, options: opts, title: '请选择 · 可多选' }) :
+          buildAskCard({ taskId, question: q, options: opts });
+        const sent = await rt.conn?.sendTemplateCard(chatIdOf(chatKey), card).catch(() => null);
+        if (sent?.ok || rt.pendingAsks.get(chatKey) !== ask) return;
+        rt.asksByTask.delete(taskId);
+      }
+      const sent = await this.#sendToChat(rt, chatKey, lines.join('\n'),
+        { item, guard: () => rt.pendingAsks.get(chatKey) === ask });
+      if (!sent?.ok) throw new Error('发送问题失败');
+    };
+    send().catch(() => {
+      if (rt.pendingAsks.get(chatKey) !== ask) return;
+      this.#releaseAsk(rt, ask);
+      ask.resolve({ ok: false, status: 502, error: '发送问题失败，请检查连接后重试。' });
+    });
+    return ask.result;
   }
 
-  #settleAsk(rt, chatKey, ask, text) {
-    const entry = rt.pendingAsks.get(chatKey);
-    if (!entry || entry !== ask) return;
-    rt.pendingAsks.delete(chatKey);
-    if (ask.taskId) rt.asksByTask?.delete(ask.taskId);
+  #trackAsk(rt, item, state) {
+    const { askId, taskId, askedAt, timeoutSec } = state;
+    const chatKey = item.chat_key;
+    // Register before sending: a click can precede the ACK. Long-running MCP clients may
+    // reconnect to the same prompt after a socket timeout or a plugin-only restart.
+    let finish;
+    const result = new Promise((resolve) => { finish = resolve; });
+    const ask = {
+      ...state, result, chatKey, request_id: item.request_id,
+      interrupt: () => finish({ ok: false, status: 503, error: '插件正在重启' }),
+      resolve: (value) => {
+        const response = value.ok
+          ? { ok: true, extra: { answer: value.answer,
+            ...(value.optionIndex !== undefined && { optionIndex: value.optionIndex }),
+            ...(value.attachments && { attachments: value.attachments }),
+            ...(value.answers && { answers: value.answers, optionIndices: value.optionIndices }) } }
+          : { ok: false, status: value.status ?? 408, error: value.error ?? '用户未回答' };
+        if (askId && rt.queue.byRequestId(item.request_id) === item && !rt.removing && !item.delivery) {
+          delete item.waitingAsk;
+          item.lastAsk = { askId, response };
+          rt.queue.save().catch(() => {}).then(() => finish(response));
+        } else finish(response);
+      },
+    };
+    if (askId) item.waitingAsk = state;
+    rt.pendingAsks.set(chatKey, ask);
+    if (this.conns.has(rt.meta.id)) this.#broadcastStatus();
+    if (taskId) rt.asksByTask.set(taskId, { chatKey, ask });
+    ask.timer = this.timers.setTimeout(() => {
+      if (rt.pendingAsks.get(chatKey) !== ask) return;
+      this.#releaseAsk(rt, ask);
+      ask.resolve({ ok: false, status: 408, error: `用户未在 ${timeoutSec} 秒内回答` });
+    }, Math.max(0, askedAt + timeoutSec * 1000 - this.now()));
+    ask.timer?.unref?.();
+    return ask;
+  }
+
+  #releaseAsk(rt, ask) {
+    if (rt.pendingAsks.get(ask.chatKey) !== ask) return;
+    rt.pendingAsks.delete(ask.chatKey);
+    this.#broadcastStatus();
+    if (ask.taskId) rt.asksByTask.delete(ask.taskId);
     this.timers.clearTimeout(ask.timer);
-    const parsed = parseAskReply(text, ask.options);
-    this.log.info(`[${rt.meta.name}] 收到用户对提问的回答（${parsed.optionIndex !== undefined ? `选项 ${parsed.optionIndex + 1}` : `${parsed.answer.length} 字`}）`);
-    ask.resolve({ ok: true, answer: parsed.answer, optionIndex: parsed.optionIndex });
+    const item = rt.queue.byRequestId(ask.request_id);
+    if (item) {
+      item.waitedMs = (item.waitedMs ?? 0) + Math.max(0, this.now() - ask.askedAt);
+      item.lastActivityAt = this.now();
+    }
+  }
+
+  #settleAsk(rt, chatKey, ask, parsed) {
+    if (rt.pendingAsks.get(chatKey) !== ask) return;
+    this.#releaseAsk(rt, ask);
+    this.log.info(`[${rt.meta.name}] 已收到提问回复。`);
+    ask.resolve({ ok: true, ...parsed });
   }
 
   #cancelPendingAskForRequest(rt, requestId, reason) {
-    for (const [chatKey, ask] of rt.pendingAsks) {
+    for (const ask of rt.pendingAsks.values()) {
       if (ask.request_id !== requestId) continue;
-      rt.pendingAsks.delete(chatKey);
-      if (ask.taskId) rt.asksByTask?.delete(ask.taskId);
-      this.timers.clearTimeout(ask.timer);
+      this.#releaseAsk(rt, ask);
       try { ask.resolve({ ok: false, status: 410, error: reason }); } catch { /* ignore */ }
     }
   }
@@ -1677,29 +2187,31 @@ export class Bridge {
   async sweep() {
     const timeoutMs = this.settings.requestTimeoutSec * 1000;
     for (const rt of this.conns.values()) {
-      const pendingAskReqIds = new Set([...rt.pendingAsks.values()].map((a) => a.request_id));
-      for (const it of rt.queue.expired(timeoutMs)) {
-        // 正在等待用户回答问题时不判超时（ask 自己有时限）
-        if (pendingAskReqIds.has(it.request_id)) continue;
+      this.#resumeDeliveries(rt);
+      const expired = new Set(rt.queue.expired(timeoutMs));
+      for (const item of rt.queue.items) {
+        if (!expired.has(item)) this.#watchRun(rt, item).catch(() => {});
+      }
+      for (const it of expired) {
+        const active = () => rt.queue.byRequestId(it.request_id) === it && !it.delivery &&
+          !rt.settling.has(it.request_id) && rt.pendingAsks.get(it.chat_key)?.request_id !== it.request_id;
+        if (!active()) continue;
+        await this.#watchRun(rt, it, true);
+        const watch = rt.watches.get(it.request_id);
+        if (!active() || watch?.busy || watch?.session?.busy || !rt.queue.isExpired(it, timeoutMs) ||
+            (watch?.completedAt != null && this.now() - watch.completedAt < 15000)) continue;
         this.log.warn(`[${rt.meta.name}] 请求超时（${this.settings.requestTimeoutSec}s）：${it.request_id.slice(0, 12)}…`);
-        await this.finishItem(rt, it.request_id, { notifyText: '⏱️ 处理超时，请重试' });
+        await this.finishItem(rt, it.request_id, { notifyText: '⏱️ 等待回复超时，请在 Orca 核对任务状态后再重试。' });
       }
       const t = this.now();
       for (const [id, ts] of rt.dedupe) if (t - ts > DEDUPE_RETENTION_MS) rt.dedupe.delete(id);
-      // 高流量保护：内存去重表只保留最近 5000 条
+      // 按时间和条数限制内存中的去重表
       while (rt.dedupe.size > MAX_DEDUPE_ENTRIES) rt.dedupe.delete(rt.dedupe.keys().next().value);
       for (const [id, ts] of rt.progressAt) if (t - ts > timeoutMs) rt.progressAt.delete(id);
       for (const [id, ts] of rt.refusalAt) if (t - ts > REFUSAL_THROTTLE_MS) rt.refusalAt.delete(id);
       // 清理已不存在的 stop 卡片映射，避免无限增长
       for (const [taskId, entry] of rt.stopCards) {
         if (!rt.queue.byRequestId(entry.request_id)) rt.stopCards.delete(taskId);
-      }
-      // Map 容量保护（群/会话很多时避免内存缓涨）
-      if (rt.contextLines.size > MAX_CONTEXT_CHATS) {
-        for (const key of rt.contextLines.keys()) {
-          if (rt.contextLines.size <= MAX_CONTEXT_CHATS) break;
-          rt.contextLines.delete(key);
-        }
       }
       for (const [chatKey, arr] of rt.chatSends) {
         const last = arr?.length ? arr[arr.length - 1] : 0;
@@ -1725,7 +2237,7 @@ export class Bridge {
       this.cleanupAttachments({ now }).catch((err) => this.log.warn(`清理附件失败：${formatError(err)}`));
     }
     for (const [scode, sess] of this.qrSessions) {
-      if (sess.status === 'success' && sess.successAt && now - sess.successAt > QR_CREDENTIAL_TTL_MS) {
+      if (sess.successAt && now - sess.successAt > QR_CREDENTIAL_TTL_MS) {
         sess.secret = '';
         sess.status = 'expired';
         sess.message = '扫码结果已过期，请重新生成二维码。';
@@ -1740,6 +2252,8 @@ export class Bridge {
   // ------------------------------------------------------------ 扫码绑定
 
   async startQr(input = {}) {
+    const generation = ++this.qrGeneration;
+    this.cancelQr(undefined, { silent: true });
     const orcaBotId = String(input.orcaBotId ?? '').trim();
     let bot = null;
     try {
@@ -1756,6 +2270,7 @@ export class Bridge {
     } catch (err) {
       return { ok: false, error: `获取二维码失败：${formatError(err)}` };
     }
+    if (generation !== this.qrGeneration || this.stopped) return { ok: false, error: '扫码已取消。' };
     if (!r.ok) return { ok: false, error: r.error };
     let svg;
     try {
@@ -1763,7 +2278,6 @@ export class Bridge {
     } catch (err) {
       return { ok: false, error: `本地生成二维码失败：${formatError(err)}` };
     }
-    this.cancelQr(undefined, { silent: true });
     const sess = {
       scode: r.scode,
       authUrl: r.authUrl,
@@ -1776,6 +2290,7 @@ export class Bridge {
       secret: '',
       orcaBotId: bot.id,
       orcaBotName: bot.name,
+      agent: bot.agent,
       steps: [],
       connection: null,
       error: '',
@@ -1796,12 +2311,13 @@ export class Bridge {
   }
 
   cancelQr(scode, { silent = false } = {}) {
+    if (!scode && !silent) ++this.qrGeneration;
     const ids = scode ? [String(scode)] : [...this.qrSessions.keys()];
     let cancelled = 0;
     for (const id of ids) {
       const sess = this.qrSessions.get(id);
       if (!sess) continue;
-      if (sess.status === 'provisioning' || sess.status === 'connected') continue;
+      if (sess.connection) continue;
       this.timers.clearInterval(sess.timer);
       sess.status = 'cancel';
       sess.secret = '';
@@ -1824,6 +2340,13 @@ export class Bridge {
     sess.polling = true;
     try {
       const r = await this.qr.pollQrCode(scode, {});
+      if (this.stopped || this.qrSessions.get(scode) !== sess || sess.status === 'cancel') return;
+      if (this.now() - sess.startedAt >= QR_TTL_MS) {
+        sess.status = 'expired';
+        sess.message = '二维码已过期，请重新生成。';
+        this.timers.clearInterval(sess.timer);
+        return;
+      }
       if (r.kind === 'success') {
         sess.status = 'provisioning';
         sess.message = '扫码成功，正在完成配置…';
@@ -1858,47 +2381,20 @@ export class Bridge {
 
   async #completeQrProvision(sess) {
     try {
-      const result = await this.provisionImpl({
-        cli: this.cliPath,
-        rpcCall: this.rpcCall,
-        mcpPath: this.mcpPath,
-        bot: { id: sess.orcaBotId, name: sess.orcaBotName },
-        connectionName: sess.orcaBotName,
-        cliApi: this.cliApi,
-        sleepImpl: this.sleepImpl,
+      const id = await this.#bind({
+        bot: { id: sess.orcaBotId, name: sess.orcaBotName, agent: sess.agent },
+        name: sess.orcaBotName, botId: sess.botId, secret: sess.secret, session: sess,
         onStep: (steps) => {
           sess.steps = steps;
           const running = steps.find((s) => s.state === 'running');
           if (running) sess.message = `正在${running.label}…`;
         },
       });
-      sess.steps = result.steps;
-      try {
-        const id = await this.#addConnection({
-          name: sess.orcaBotName,
-          botId: sess.botId,
-          secret: sess.secret,
-          webhookUrl: result.webhookUrl,
-          orcaBotId: sess.orcaBotId,
-          orcaBotName: sess.orcaBotName,
-          automationId: result.automationId,
-          hookId: result.hookId,
-          toolName: result.toolName || MCP_TOOL_NAME,
-        });
-        sess.connection = { id, name: this.conns.get(id)?.meta.name ?? sess.orcaBotName };
-        sess.status = 'connected';
-        sess.message = '已连接';
-        sess.secret = '';
-        this.log.info(`[${sess.connection.name}] 扫码绑定完成，已连接 Orca Bot「${sess.orcaBotName}」。`);
-        this.notify('企业微信已连接', `${sess.connection.name} → ${sess.orcaBotName}`);
-        this.#broadcastStatus();
-      } catch (err) {
-        // 配置已完成但保存失败：尽量清理刚创建的自动化
-        if (result?.automationId) {
-          this.cliApi.removeAutomation?.(this.cliPath, result.automationId).catch(() => {});
-        }
-        throw err;
-      }
+      sess.connection = { id, name: this.conns.get(id)?.meta.name ?? sess.orcaBotName };
+      sess.authStartedAt = this.now();
+      sess.message = '配置已保存，正在等待企业微信认证…';
+      sess.secret = '';
+      this.#refreshQrStatus(sess);
     } catch (err) {
       sess.status = 'error';
       sess.error = redact(err?.message || formatError(err));
@@ -1909,7 +2405,22 @@ export class Bridge {
     }
   }
 
+  #refreshQrStatus(sess) {
+    if (sess.status !== 'provisioning' || !sess.connection) return;
+    const rt = this.conns.get(sess.connection.id);
+    if (rt?.conn?.online) {
+      sess.status = 'connected';
+      sess.message = '已连接，请在企微中私聊配对';
+      this.notify('企业微信已连接', `${sess.connection.name} · 请私聊机器人完成配对`);
+    } else if (!rt || [CONN_STATUS.AUTH_FAILED, CONN_STATUS.REPLACED].includes(rt.conn?.status) ||
+               this.now() - sess.authStartedAt > 30000) {
+      sess.status = 'error';
+      sess.message = sess.error = '配置已经保存，但企微尚未上线。请关闭此窗口，在连接列表查看状态并重试。';
+    }
+  }
+
   #qrPayload(sess) {
+    this.#refreshQrStatus(sess);
     const deadline = sess.startedAt + QR_TTL_MS;
     const remain = Math.max(0, Math.round((deadline - this.now()) / 1000));
     return {
@@ -1922,7 +2433,9 @@ export class Bridge {
       remainSec: remain,
       botIdMasked: sess.botIdMasked,
       steps: snapshotSteps(sess.steps || []),
-      connection: sess.connection,
+      connection: sess.connection ? {
+        ...sess.connection, ...this.conns.get(sess.connection.id)?.pairing.snapshot(),
+      } : null,
       error: sess.error || '',
       orcaBotName: sess.orcaBotName,
     };
@@ -1946,43 +2459,55 @@ export class Bridge {
       return { ok: false, error: `读取 Orca Bot 列表失败：${formatError(err)}` };
     }
     if (!bot) return { ok: false, error: '请选择一个有效的 Orca Bot' };
-    if ([...this.conns.values()].some((rt) => rt.meta.botId === botId)) {
-      return { ok: false, error: '已存在使用同一 BotID 的连接。同一个企微机器人不能同时连在两处。' };
-    }
-    const connectionName = customName || bot.name;
-    let result = null;
     try {
-      result = await this.provisionImpl({
-        cli: this.cliPath,
-        rpcCall: this.rpcCall,
-        mcpPath: this.mcpPath,
-        bot: { id: bot.id, name: bot.name },
-        connectionName,
-        cliApi: this.cliApi,
-        sleepImpl: this.sleepImpl,
-      });
-      const id = await this.#addConnection({
-        name: connectionName,
-        botId,
-        secret,
-        webhookUrl: result.webhookUrl,
-        orcaBotId: bot.id,
-        orcaBotName: bot.name,
-        automationId: result.automationId,
-        hookId: result.hookId,
-        toolName: result.toolName || MCP_TOOL_NAME,
-      });
-      return { ok: true, id, name: this.conns.get(id)?.meta.name ?? connectionName };
+      const id = await this.#bind({ bot, name: customName || bot.name, botId, secret });
+      return { ok: true, id, name: this.conns.get(id)?.meta.name ?? bot.name };
     } catch (err) {
-      // 本次新建了自动化但连接保存失败：清理孤儿自动化（复用的旧自动化不能删）
-      if (result?.automationId && !result.reusedAutomation) {
-        try { await this.cliApi.removeAutomation?.(this.cliPath, result.automationId); } catch { /* best effort */ }
-      }
       return { ok: false, error: redact(err?.message || formatError(err)), steps: err?.steps || [] };
     }
   }
 
-  async #addConnection({ name, botId, secret, webhookUrl, orcaBotId, orcaBotName, automationId, hookId, toolName }) {
+  #bind(config) {
+    // One provisioner at a time so two scans can't replace the same MCP or save a duplicate BotID.
+    const next = this.binding.catch(() => {}).then(() => this.#provisionAndSave(config));
+    this.binding = next;
+    return next;
+  }
+
+  async #provisionAndSave({ bot, name, botId, secret, session, onStep }) {
+    const cancelled = () => this.stopped || (session && this.qrSessions.get(session.scode) !== session);
+    if (cancelled()) throw new Error('已取消绑定。');
+    if (!botId || !secret) throw new Error('缺少企业微信机器人凭证。');
+    if (!this.mcpReady || !this.callback) throw new Error('本机 MCP 回调服务未就绪，请检查日志并重启插件。');
+    const connections = [...this.conns.values()];
+    if (connections.some((rt) => rt.meta.botId === botId)) throw new Error('此 BotID 已连接，请勿重复绑定。');
+    const connectionName = uniqueName(name, connections.map((rt) => rt.meta.name));
+    let result;
+    try {
+      result = await this.provisionImpl({
+        cli: this.cliPath, rpcCall: this.rpcCall, mcpPath: this.mcpPath,
+        bot: { id: bot.id, name: bot.name, agent: bot.agent },
+        connectionName, cliApi: this.cliApi, sleepImpl: this.sleepImpl, onStep,
+        inUse: connections.map((rt) => rt.meta.automationId),
+      });
+      if (cancelled()) throw new Error('已取消绑定。');
+      if (session) session.steps = result.steps;
+      return await this.#addConnection({
+        name: connectionName, botId, secret, webhookUrl: result.webhookUrl,
+        orcaBotId: bot.id, orcaBotName: bot.name, automationId: result.automationId,
+        automationOwned: !result.reusedAutomation, localRequest: result.localRequest === true, hookId: result.hookId,
+        toolName: result.toolName || MCP_TOOL_NAME, cancelled,
+      });
+    } catch (err) {
+      if (result?.automationId && !result.reusedAutomation &&
+          ![...this.conns.values()].some((rt) => rt.meta.automationId === result.automationId)) {
+        try { await this.cliApi.removeAutomation?.(this.cliPath, result.automationId); } catch { /* best effort */ }
+      }
+      throw err;
+    }
+  }
+
+  async #addConnection({ name, botId, secret, webhookUrl, orcaBotId, orcaBotName, automationId, automationOwned, localRequest, hookId, toolName, cancelled }) {
     if ([...this.conns.values()].some((rt) => rt.meta.botId === botId)) {
       throw new Error('已存在使用同一 BotID 的连接。同一个企微机器人不能同时连在两处。');
     }
@@ -1995,6 +2520,8 @@ export class Bridge {
       orcaBotId,
       orcaBotName,
       automationId,
+      automationOwned,
+      localRequest,
       hookId,
       toolName: toolName || MCP_TOOL_NAME,
       webhookHint: maskUrl(webhookUrl),
@@ -2003,49 +2530,121 @@ export class Bridge {
       ownerUserId: '',
       ownerName: '',
       allowedUsers: [],
-      pairingCode: newPairingCode(),
+      allowedGroups: [],
+      approvalUsers: [],
+      seenGroups: [],
       seenPeople: [],
       detail: '',
       createdAt: isoNow(this.now()),
       updatedAt: isoNow(this.now()),
     };
-    await this.orca.secrets.set(K.SECRET_PREFIX + id, secret);
-    await this.orca.secrets.set(K.WEBHOOK_PREFIX + id, webhookUrl);
-    this.#secretCache.set(id, secret);
-    const rt = this.#newRuntime({ meta, secret, webhookUrl });
-    rt.dedupeLoaded = true;
-    this.conns.set(id, rt);
-    await this.#persistConnections();
+    try {
+      await this.orca.secrets.set(K.SECRET_PREFIX + id, secret);
+      await this.orca.secrets.set(K.WEBHOOK_PREFIX + id, webhookUrl);
+      if (cancelled()) throw new Error('已取消绑定。');
+      this.#secretCache.set(id, secret);
+      const rt = this.#newRuntime({ meta, secret, webhookUrl });
+      rt.dedupeLoaded = true;
+      this.conns.set(id, rt);
+      await this.#persistConnections();
+      if (cancelled()) throw new Error('已取消绑定。');
+    } catch (err) {
+      this.#secretCache.delete(id);
+      if (this.conns.delete(id)) await this.#persistConnections().catch(() => {});
+      await Promise.allSettled([
+        this.orca.secrets.delete(K.SECRET_PREFIX + id),
+        this.orca.secrets.delete(K.WEBHOOK_PREFIX + id),
+      ]);
+      throw err;
+    }
     this.log.info(`[${finalName}] 已创建连接：机器人 ${maskId(botId)} → Orca Bot「${orcaBotName}」`);
     this.#broadcastStatus();
-    await this.connect(id);
+    await this.connect(id).catch(() => this.log.warn(`[${finalName}] 已保存，请手动重连。`));
     return id;
   }
 
   async updateConnection(input = {}) {
     const rt = this.conns.get(input.id);
     if (!rt) return { ok: false, error: '连接不存在' };
+    if (rt.savingAccess) return { ok: false, error: '正在保存连接设置，请稍后重试。' };
+    if (input.upgradeRequestMode === true) {
+      if (rt.meta.localRequest) return { ok: true, id: rt.meta.id };
+      if (!this.mcpReady || !this.callback) return { ok: false, error: '本机 MCP 回调服务尚未就绪。' };
+      if (rt.queue.items.length || rt.intake.size) return { ok: false, error: '请等待当前任务结束后再切换。' };
+      rt.savingAccess = true;
+      try {
+        await upgradeRequestMode(this.rpcCall, rt.meta);
+        rt.meta.localRequest = true;
+        await this.#persistConnections();
+        this.#broadcastStatus();
+        return { ok: true, id: rt.meta.id };
+      } catch (err) {
+        rt.meta.localRequest = false;
+        return { ok: false, error: formatError(err) };
+      } finally {
+        rt.savingAccess = false;
+      }
+    }
+    if (input.regeneratePairing && rt.meta.ownerUserId && rt.meta.pairedOwner && !input.resetOwner) {
+      return { ok: false, error: '已绑定所有者，请先在本机解除绑定。' };
+    }
+    if (input.resetOwner) {
+      if (!rt.pairing.issue()) rt.pairing.invalidate();
+    } else if (input.regeneratePairing && !rt.pairing.issue()) {
+      return { ok: false, error: '每小时最多生成 3 个配对码，请稍后再试。' };
+    }
+    const previous = { ...rt.meta };
+    if (input.nativePrompts === true && (!rt.meta.pairedOwner || !rt.meta.ownerUserId)) {
+      return { ok: false, error: '启用私聊审批前，请先用配对码验证所有者。' };
+    }
+    const members = input.allowedUsers === undefined ? rt.meta.allowedUsers : normalizeAllowedUsers(input.allowedUsers);
+    const approvers = normalizeAllowedUsers(input.approvalUsers ?? rt.meta.approvalUsers);
+    if (input.approvalUsers !== undefined && approvers.some((user) =>
+      !members.includes(user) && !rt.meta.approvalUsers.includes(user))) {
+      return { ok: false, error: '只有单独加入「谁可以提问」的成员才能获得其私聊任务的审批权限。' };
+    }
+    if (typeof input.nativePrompts === 'boolean') rt.meta.nativePrompts = input.nativePrompts;
+    if (typeof input.approveAllMembers === 'boolean') rt.meta.approveAllMembers = input.approveAllMembers;
+    else if (input.approvalUsers !== undefined) rt.meta.approveAllMembers = false;
+    rt.meta.approvalUsers = rt.meta.nativePrompts ? approvers.filter((user) => members.includes(user)) : [];
     if (typeof input.name === 'string' && input.name.trim()) {
       rt.meta.name = uniqueName(input.name.trim().slice(0, 60), [...this.conns.values()].filter((o) => o.meta.id !== rt.meta.id).map((o) => o.meta.name));
     }
-    if (input.allowedUsers !== undefined) {
-      rt.meta.allowedUsers = normalizeAllowedUsers(input.allowedUsers);
-    }
+    rt.meta.allowedUsers = members;
+    if (input.allowedGroups !== undefined) rt.meta.allowedGroups = normalizeAllowedUsers(input.allowedGroups);
     if (input.resetOwner === true) {
       rt.meta.ownerUserId = '';
       rt.meta.ownerName = '';
-      rt.meta.pairingCode = newPairingCode();
-    }
-    if (input.regeneratePairing === true) {
-      rt.meta.pairingCode = newPairingCode();
-    }
-    if (typeof input.ownerUserId === 'string') {
-      rt.meta.ownerUserId = input.ownerUserId.trim().slice(0, 128);
-      if (rt.meta.ownerUserId && !rt.meta.ownerName) rt.meta.ownerName = rt.meta.ownerUserId;
-      if (!rt.meta.ownerUserId) rt.meta.ownerName = '';
+      rt.meta.pairedOwner = false;
+      rt.meta.nativePrompts = false;
+      rt.meta.approveAllMembers = false;
+      rt.meta.allowedUsers = [];
+      rt.meta.allowedGroups = [];
+      rt.meta.approvalUsers = [];
     }
     rt.meta.updatedAt = isoNow(this.now());
-    await this.#persistConnections();
+    rt.savingAccess = true;
+    try {
+      await this.#persistConnections();
+    } catch {
+      rt.meta = previous;
+      if (previous.ownerUserId) rt.pairing.invalidate();
+      return { ok: false, error: '保存失败，请重试。' };
+    } finally {
+      rt.savingAccess = false;
+    }
+    if (input.resetOwner) {
+      for (const item of [...rt.queue.items]) this.#stopRequest(rt, item.request_id);
+    }
+    if (previous.nativePrompts !== rt.meta.nativePrompts || input.resetOwner ||
+        previous.approveAllMembers !== rt.meta.approveAllMembers ||
+        JSON.stringify(previous.allowedUsers) !== JSON.stringify(rt.meta.allowedUsers) ||
+        JSON.stringify(previous.approvalUsers) !== JSON.stringify(rt.meta.approvalUsers)) {
+      for (const item of rt.queue.items) {
+        this.#forgetPrompt(rt, rt.watches.get(item.request_id), item);
+        rt.watches.delete(item.request_id);
+      }
+    }
     this.log.info(`[${rt.meta.name}] 连接配置已更新。`);
     this.#broadcastStatus();
     return { ok: true, id: rt.meta.id };
@@ -2055,6 +2654,8 @@ export class Bridge {
     const rt = this.conns.get(id);
     if (!rt) return { ok: false, error: '连接不存在' };
     rt.removing = true;
+    for (const ctrl of rt.dispatches.values()) ctrl.abort();
+    for (const update of rt.updates.values()) this.timers.clearTimeout(update.timer);
     try { rt.conn?.stop(); } catch { /* ignore */ }
     rt.conn = null;
     for (const ask of rt.pendingAsks.values()) {
@@ -2073,13 +2674,24 @@ export class Bridge {
     this.historyPersistChains.delete(id);
     await this.orca.secrets.delete(K.SECRET_PREFIX + id).catch(() => {});
     await this.orca.secrets.delete(K.WEBHOOK_PREFIX + id).catch(() => {});
-    await this.orca.storage.delete(K.QUEUE_PREFIX + id).catch(() => {});
+    await rt.store.remove().catch(() => {});
     await this.orca.storage.delete(K.DEDUPE_PREFIX + id).catch(() => {});
     await this.orca.storage.delete(K.HISTORY_PREFIX + id).catch(() => {});
-    await fs.rm(path.join(this.attachmentsRoot, String(id).slice(0, 8)), { recursive: true, force: true }).catch(() => {});
+    if (/^c_[a-f0-9-]{36}$/.test(id)) {
+      const names = [id];
+      const legacy = id.slice(0, 8);
+      if (![...this.conns.keys()].some((key) => key !== id && key.startsWith(legacy))) names.push(legacy);
+      for (const name of names) {
+        const dir = path.resolve(this.attachmentsRoot, name);
+        if (path.dirname(dir) === path.resolve(this.attachmentsRoot)) {
+          await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+        }
+      }
+    }
     this.#secretCache.delete(id);
     this.conns.delete(id);
-    if (rt.meta.automationId) {
+    if (rt.meta.automationOwned && rt.meta.automationId &&
+        ![...this.conns.values()].some((other) => other.meta.automationId === rt.meta.automationId)) {
       try {
         await this.cliApi.removeAutomation?.(this.cliPath, rt.meta.automationId);
         this.log.info(`[${rt.meta.name}] 已移除对应的 Orca 自动化。`);
@@ -2110,8 +2722,8 @@ export class Bridge {
       received_at: new Date(this.now()).toISOString(),
       history: [],
     };
-    const result = await postToBotWebhook(rt.webhookUrl, payload, { fetchImpl: this.fetchImpl });
-    if (result.ok) this.#rememberTombstone(payload.request_id, TEST_TOMBSTONE_TTL_MS);
+    this.#rememberTombstone(payload.request_id, TEST_TOMBSTONE_TTL_MS);
+    const result = await postToBotWebhook(rt.webhookUrl, rt.meta.localRequest ? { request_id: payload.request_id } : payload, { fetchImpl: this.fetchImpl });
     const message = describeDispatchResult(result, rt.webhookUrl);
     this.log[result.ok ? 'info' : 'warn'](`[${rt.meta.name}] 测试：${message}`);
     return { ok: result.ok, message, error: result.ok ? '' : message };
@@ -2129,7 +2741,7 @@ export class Bridge {
     } catch (err) {
       this.log.warn(`保存设置 autoConnect 失败，仅本次运行有效：${formatError(err)}`);
     }
-    this.log.info(`自动重连（autoConnect）已切换为${on ? '开' : '关'}` + (persisted ? '（已保存）' : '（未保存）'));
+    this.log.info(`启动时连接（autoConnect）已切换为${on ? '开' : '关'}` + (persisted ? '（已保存）' : '（未保存）'));
     this.#broadcastStatus();
     return { ok: true, value: on, persisted, settings: { ...this.settings } };
   }
@@ -2168,6 +2780,8 @@ export class Bridge {
         orcaBotId: rt.meta.orcaBotId || '',
         orcaBotName: rt.meta.orcaBotName || '',
         webhookHint: rt.meta.webhookHint || '',
+        automationOwned: rt.meta.automationOwned === true,
+        localRequest: rt.meta.localRequest === true,
         automationIdMasked: rt.meta.automationId ? maskId(rt.meta.automationId, 6, 4) : '',
         hookIdMasked: rt.meta.hookId ? maskId(rt.meta.hookId, 4, 4) : '',
         hasSecret: Boolean(rt.secret ?? rt.meta.hasSecret),
@@ -2179,13 +2793,21 @@ export class Bridge {
         ownerUserIdFull: rt.meta.ownerUserId || '',
         ownerName: rt.meta.ownerName || '',
         hasOwner: Boolean(rt.meta.ownerUserId),
-        pairingCode: rt.meta.pairingCode || '',
+        pairedOwner: rt.meta.pairedOwner === true,
+        nativePrompts: rt.meta.nativePrompts === true,
+        ...rt.pairing.snapshot(),
+        allowedGroups: [...rt.meta.allowedGroups],
+        approvalUsers: [...rt.meta.approvalUsers],
+        approveAllMembers: rt.meta.approveAllMembers,
+        seenGroups: [...rt.meta.seenGroups],
         seenPeople: Array.isArray(rt.meta.seenPeople)
           ? rt.meta.seenPeople.slice(-20).map((p) => ({ id: p.id, name: p.name || '' }))
           : [],
         allowedUsers: Array.isArray(rt.meta.allowedUsers) ? [...rt.meta.allowedUsers] : [],
         queue: rt.queue.pendingCount,
         inflight: rt.queue.inflightCount,
+        pendingPrompts: rt.pendingAsks.size + [...rt.watches.values()].filter((w) => w.key).length,
+        pendingReplies: rt.queue.items.filter((it) => it.delivery).length,
         lastActivityAt: snap.lastActivityAt || 0,
         lastActivityText: snap.lastActivityAt ? clockText(snap.lastActivityAt) : '—',
         onlineSince: snap.onlineAt ? clockText(snap.onlineAt) : '',
@@ -2225,19 +2847,22 @@ export class Bridge {
         botIdMasked: maskId(rt.meta.botId),
         status: snap.status,
         statusLabel: statusLabel(snap.status),
-        detail: redact(snap.detail || ''),
-        lastError: redact(snap.lastError || ''),
+        hasError: Boolean(snap.lastError),
         queue: rt.queue.pendingCount,
         inflight: rt.queue.inflightCount,
         hasWebhook: Boolean(rt.webhookUrl),
         hookIdMasked: rt.meta.hookId ? maskId(rt.meta.hookId, 4, 4) : '',
         automationIdMasked: rt.meta.automationId ? maskId(rt.meta.automationId, 6, 4) : '',
         hasOwner: Boolean(rt.meta.ownerUserId),
-        allowedCount: Array.isArray(rt.meta.allowedUsers) ? rt.meta.allowedUsers.length : 0,
+        allowedCount: rt.meta.allowedUsers.length,
+        allowedGroups: rt.meta.allowedGroups.length,
+        pairedOwner: rt.meta.pairedOwner === true,
+        nativePrompts: rt.meta.nativePrompts === true,
+        pendingPrompts: rt.promptCards.size + rt.pendingAsks.size,
+        pendingReplies: rt.queue.items.filter((it) => it.delivery).length,
         transitions: (snap.transitions || []).slice(-20).map((t) => ({
           at: new Date(t.at).toISOString(),
           status: t.status,
-          detail: redact(t.detail || ''),
         })),
       };
     });

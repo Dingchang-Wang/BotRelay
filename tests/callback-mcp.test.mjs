@@ -53,6 +53,7 @@ test('mcp bridge: stdio protocol + calls back to worker', async () => {
     token: 'tok2',
     handler: {
       progress: (p) => { seen.push(['progress', p]); return { ok: true, extra: { pushed: true } }; },
+      readRequest: (p) => ({ ok: true, extra: { text: '请求原文', request_id: p.request_id } }),
       complete: (p) => { seen.push(['complete', p]); return { ok: true }; },
       fail: (p) => { seen.push(['fail', p]); return { ok: false, status: 502, error: 'failed' }; },
       ask: (p) => { seen.push(['ask', p]); return { ok: true, extra: { answer: 'A' } }; },
@@ -100,8 +101,15 @@ test('mcp bridge: stdio protocol + calls back to worker', async () => {
     assert.equal(init.result.serverInfo.name, 'orca-wecom-connector-stdio');
     const list = await rpc('tools/list', {});
     const names = list.result.tools.map((t) => t.name).sort();
-    assert.deepEqual(names, ['wecom_ask', 'wecom_complete', 'wecom_fail', 'wecom_report_progress', 'wecom_send_file']);
+    assert.deepEqual(names, ['wecom_ask', 'wecom_complete', 'wecom_fail', 'wecom_read_request', 'wecom_report_progress', 'wecom_send_file']);
 
+    // Simulate the interval while the host is replacing its worker.
+    await removeRuntimeDescriptor();
+    const reading = rpc('tools/call', { name: 'wecom_read_request', arguments: { request_id: 'r1' } });
+    await new Promise((r) => setTimeout(r, 120));
+    await writeRuntimeDescriptor({ callbackUrl: srv.url, token: 'tok2', version: 'test' });
+    const read = await reading;
+    assert.equal(JSON.parse(read.result.content[0].text).text, '请求原文');
     const pr = await rpc('tools/call', { name: 'wecom_report_progress', arguments: { request_id: 'r1', text: 'working', stage: 'run' } });
     assert.equal(pr.result.isError, false);
     assert.equal(seen[0][1].stage, 'run');
@@ -123,6 +131,12 @@ test('mcp bridge: stdio protocol + calls back to worker', async () => {
     assert.equal(seen[4][1].options.length, 3);
     assert.ok(asked.result.content[0].text.includes('"answer":"A"'));
 
+    const options = Array.from({ length: 27 }, (_, i) => 'option-' + i);
+    await rpc('tools/call', { name: 'wecom_ask', arguments: { request_id: 'r1', question: 'Q?', options, multi_select: true } });
+    assert.deepEqual(seen[5][1].options, options);
+    assert.equal(seen[5][1].multi_select, true);
+    await rpc('tools/call', { name: 'wecom_complete', arguments: { request_id: 'r1', answer: 'ok', files: options } });
+    assert.deepEqual(seen[6][1].files, options);
     const unknown = await rpc('tools/call', { name: 'nope', arguments: {} });
     assert.equal(unknown.result.isError, true);
 

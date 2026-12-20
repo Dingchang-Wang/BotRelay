@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { Bridge } from '../main.mjs';
-import { makeFakeOrca, FakeSocket, waitFor } from '../tests/helpers.mjs';
+import { makeFakeOrca, FakeSocket, waitFor, pairOwner } from '../tests/helpers.mjs';
 import { makeSteps } from '../lib/provision.mjs';
 import { qrToSvg } from '../lib/qrcode.mjs';
 
@@ -66,6 +66,7 @@ async function main() {
     if (!manual.ok) throw new Error(manual.error);
     const rt = bridge.conns.get(manual.id);
     await waitFor(() => rt.conn?.online);
+    await pairOwner(bridge, rt);
 
     const ackLat = [];
     const dispatchLat = [];

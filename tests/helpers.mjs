@@ -1,4 +1,14 @@
 // 测试用假 WebSocket：自动应答 subscribe 与所有带 req_id 的请求。
+export async function pairOwner(bridge, rt, userid = 'u1') {
+  const { pairingCode } = (await bridge.snapshot()).connections.find((c) => c.id === rt.meta.id);
+  if (!pairingCode) throw new Error('missing pairing code');
+  await bridge.onCallback(rt, 'message', {
+    msgid: 'pair-' + pairingCode, chattype: 'single', from: { userid, name: 'Alice' },
+    msgtype: 'text', text: { content: 'pair ' + pairingCode },
+  }, { req_id: 'cb-owner' });
+  if (rt.meta.ownerUserId !== userid) throw new Error('pairing failed');
+}
+
 export class FakeSocket {
   static instances = [];
   /** >0 时为每个回执模拟网络延迟（基准测试用）。 */

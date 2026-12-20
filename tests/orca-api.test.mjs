@@ -57,7 +57,7 @@ test('orca api: RPC-first reads and writes, CLI untouched when RPC succeeds', as
   assert.equal(create.on[0].source, 'webhook');
   assert.equal(create.on[0].event, 'call');
   assert.equal(create.on[0].subjectFrom, 'body.request_id');
-  assert.ok(create.on[0].pick.includes('body.history'));
+  assert.deepEqual(create.on[0].pick, ['body.request_id']);
   assert.deepEqual(seen.find(([m]) => m === 'bots.tools.add')[1], { botId: 'b1', name: 'wecom-connector', source: 'node x.mjs' });
   assert.deepEqual(seen.find(([m]) => m === 'automation.delete')[1], { id: 'a2' });
 });

@@ -235,3 +235,67 @@ test('connection: concurrent requests sharing a callback req_id are serialized',
   assert.equal(idxSecond, 0);
   conn.stop();
 });
+
+test('connection: ignore pre-auth messages and reconnect on a missing subscribe ACK', async (t) => {
+  class Silent extends FakeSocket {
+    send(data) { this.sent.push(JSON.parse(data)); return true; }
+  }
+  const timers = new Map();
+  const { conn, callbacks } = makeConn({
+    SocketImpl: Silent,
+    timers: {
+      setTimeout(fn, ms) { const token = {}; timers.set(token, { fn, ms }); return token; },
+      clearTimeout(token) { timers.delete(token); },
+      setInterval, clearInterval,
+    },
+  });
+  t.after(() => conn.stop());
+  conn.start();
+  await waitFor(() => conn.authId);
+  const old = conn.ws;
+  old.push({ cmd: 'aibot_msg_callback', body: { from: { userid: 'u1' } } });
+  old.push({ headers: { req_id: 'aibot_subscribe-wrong' }, errcode: 0 });
+  assert.equal(callbacks.length, 0);
+  assert.equal(conn.online, false);
+  assert.equal(timers.get(conn.authTimer).ms, 10000);
+  timers.get(conn.authTimer).fn();
+  assert.equal(conn.status, CONN_STATUS.RECONNECTING);
+  const retry = conn.retryTimer;
+  assert.ok(timers.has(retry));
+  conn.start();
+  assert.equal(timers.has(retry), false);
+  await waitFor(() => conn.authId);
+  conn.ws.push({ headers: { req_id: conn.authId }, errcode: 0 });
+  assert.equal(conn.online, true);
+  assert.equal(timers.size, 0);
+});
+
+test('connection: closing the socket rejects outstanding requests immediately and clears their timers', async (t) => {
+  const { conn } = makeConn();
+  t.after(() => conn.stop());
+  conn.start();
+  await waitFor(() => conn.online);
+  const ws = conn.ws;
+  ws.send = () => true;
+  const ack = conn.respondStream('cb-user', 'stream', 'pending', false);
+  await waitFor(() => conn.pending.size);
+  ws.close(1006);
+  assert.equal((await ack).ok, false);
+  assert.equal(conn.pendingTimers.size, 0);
+  assert.equal(conn.pending.size, 0);
+});
+
+test('connection: callback identifiers do not become diagnostic commands', async (t) => {
+  const errors = [];
+  const { conn } = makeConn({ onApiError: (detail) => errors.push(detail) });
+  t.after(() => conn.stop());
+  conn.start();
+  await waitFor(() => conn.online);
+  conn.ws.send = (data) => {
+    const { headers } = JSON.parse(data);
+    queueMicrotask(() => conn.ws.push({ headers, errcode: 45009, errmsg: 'rate limit' }));
+  };
+  await conn.respond('bob-private-id', 'test');
+  assert.equal(errors.at(-1).cmd, 'aibot_respond_msg');
+  assert.ok(!JSON.stringify(errors).includes('bob-private-id'));
+});

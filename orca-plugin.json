@@ -3,8 +3,8 @@
   "manifestVersion": 2,
   "id": "wecom-connector",
   "name": "WeCom Connector",
-  "version": "1.0.5",
-  "description": "Connect Orca Bots to WeCom API-mode smart bots through the official long-lived WebSocket, with QR onboarding, streaming replies, file transfer, and interactive prompts.",
+  "version": "1.1.0",
+  "description": "Use Orca Bots in WeCom chats with QR setup, live progress, file sharing, private approvals, and multi-select questions.",
   "author": {
     "name": "Dingchang-Wang",
     "url": "https://github.com/Dingchang-Wang"
@@ -74,12 +74,12 @@
       },
       {
         "key": "requestTimeoutSec",
-        "title": "单条请求超时（秒）",
-        "description": "派发给 Orca Bot 后，超过该时长仍未回传则回复超时并继续下一条。（企微流式消息要求 10 分钟内结束，默认 9 分钟）",
+        "title": "任务无进展超时（秒）",
+        "description": "超过设定时间未收到进展时复核运行状态。仍在执行或等待原生审批的任务继续等待，超过流式窗口后使用普通消息。",
         "type": "integer",
         "default": 540,
         "minimum": 60,
-        "maximum": 3600
+        "maximum": 86400
       },
       {
         "key": "askTimeoutSec",
@@ -88,16 +88,15 @@
         "type": "integer",
         "default": 300,
         "minimum": 30,
-        "maximum": 3600
+        "maximum": 86400
       },
       {
         "key": "queueConcurrency",
         "title": "每条连接的在途并发",
-        "description": "同一条企业微信连接同一时刻最多派发给 Orca Bot 的请求数（同一会话始终串行，不同会话可并行）。默认 3。",
+        "description": "同一会话按顺序执行，不同会话可并行。默认 3，可按电脑性能与 Bot 配额调整。",
         "type": "integer",
         "default": 3,
-        "minimum": 1,
-        "maximum": 3
+        "minimum": 1
       },
       {
         "key": "pushProgress",
@@ -115,8 +114,8 @@
       },
       {
         "key": "groupWelcome",
-        "title": "进群欢迎语",
-        "description": "用户在群聊里首次进入会话时自动回复的欢迎语，留空则不发。必须 5 秒内发出。",
+        "title": "私聊欢迎语",
+        "description": "用户当天首次进入机器人私聊时，收到 enter_chat 事件后自动回复。留空则不发。",
         "type": "string",
         "default": "",
         "multiline": true,
@@ -145,14 +144,20 @@
   "screenshots": [
     {
       "path": "docs/images/panel.png",
-      "alt": "WeCom Connector panel showing two connected WeCom bots",
-      "caption": "Manage multiple WeCom connections from the Orca sidebar.",
+      "alt": "Two WeCom bots with connection status and a private pairing command",
+      "caption": "Monitor active requests and pair each bot in a private chat.",
       "theme": "light"
     },
     {
       "path": "docs/images/qr-flow.png",
       "alt": "WeCom Connector QR binding dialog in the Orca sidebar",
-      "caption": "Bind a WeCom API-mode smart bot with a local QR flow.",
+      "caption": "Scan a locally rendered QR code to connect a WeCom smart bot.",
+      "theme": "light"
+    },
+    {
+      "path": "docs/images/permissions.png",
+      "alt": "Separate access settings for invited members, group chats and private approvals",
+      "caption": "Manage member and group access, including who can answer private approval requests.",
       "theme": "light"
     }
   ],

@@ -55,10 +55,15 @@ test('history: rounds, clipping and budget', () => {
   const hist = buildHistory(rounds);
   assert.equal(hist[0].role, 'user');
   assert.equal(hist[hist.length - 1].role, 'assistant');
-  assert.ok(hist.length <= 16);
+  assert.equal(hist.length, MAX_ROUNDS * 2);
   const clipped = normalizeRounds([{ user: 'x'.repeat(2000), assistant: 'y' }, { bad: true }]);
   assert.equal(clipped.length, 1);
-  assert.ok(clipped[0].user.length <= 800);
+  assert.equal(clipped[0].user.length, 2000);
+  const long = appendRound([], { user: '为什么', assistant: '🍊'.repeat(40000) + '结论' });
+  const rebuilt = buildHistory(long);
+  assert.equal(rebuilt[0].text, '为什么');
+  assert.ok(rebuilt[1].text.endsWith('结论'));
+  assert.equal(rebuilt[1].text.isWellFormed(), true);
   assert.deepEqual(buildHistory(undefined), []);
 });
 
@@ -82,18 +87,20 @@ test('webhook: payload + retry behavior', async () => {
     sleep: async () => {},
   });
   assert.equal(noRetry.ok, false);
+  assert.equal(noRetry.error, 'Orca Bot webhook 返回 HTTP 400');
   assert.equal(n, 1);
 
   const badUrl = await postToBotWebhook('not-a-url', payload);
   assert.equal(badUrl.ok, false);
   assert.ok(describeDispatchResult(retry, 'https://hooks.example/x').includes('成功'));
-  assert.ok(describeDispatchResult(retry, 'https://hooks.example/x').includes('hooks.example') === false || true);
+  assert.ok(!describeDispatchResult(retry, 'https://hooks.example/x').includes('/x'));
 });
 
 test('provision: builds prompt/trigger and runs full automatic setup', async () => {
   assert.ok(TRIGGER_SPEC.includes('webhook.call'));
   assert.ok(TRIGGER_SPEC.includes('body.request_id'));
-  assert.ok(TRIGGER_SPEC.includes('body.history'));
+  assert.ok(!TRIGGER_SPEC.includes('body.history'));
+  assert.ok(AUTO_PROMPT.includes('wecom_read_request'));
   assert.ok(AUTO_PROMPT.includes('wecom_complete'));
   assert.ok(AUTO_PROMPT.includes('wecom_ask'));
   assert.ok(buildMcpCommand('C:/a b/mcp.mjs').startsWith('node "'));
@@ -120,6 +127,7 @@ test('provision: builds prompt/trigger and runs full automatic setup', async () 
     sleepImpl: async () => {},
     onStep: (s) => stepsSeen.push(s),
   });
+  assert.equal(res.localRequest, true);
   assert.equal(res.automationId, 'a-1');
   assert.equal(res.hookId, 'wh_1');
   assert.equal(res.webhookUrl, 'https://hooks.example/secret');
@@ -137,7 +145,10 @@ test('provision: reuses existing tool/automation; cleans up created automation o
     listBotTools: async () => existingTool,
     addBotTool: async () => { throw new Error('should not add'); },
     removeBotTool: async () => { throw new Error('should not remove'); },
-    listAutomations: async () => [{ id: 'a-old', name: '企业微信 · Coder', bot: { botId: 'b1' } }],
+    listAutomations: async () => [{
+      id: 'a-old', name: '企业微信 · Coder', bot: { botId: 'b1', runsIn: 'new', resultsTo: 'none' },
+      prompt: AUTO_PROMPT, on: [{ source: 'webhook', event: 'call', id: 'wh-wh_old', subjectFrom: 'body.request_id' }],
+    }],
     createWebhookAutomation: async () => { throw new Error('should not create'); },
     listWebhooks: async () => [{ hookId: 'wh_old', automationId: 'a-old', state: 'live' }],
     removeAutomation: async () => { throw new Error('should not remove'); },
@@ -149,7 +160,7 @@ test('provision: reuses existing tool/automation; cleans up created automation o
   assert.equal(res.automationId, 'a-old');
   assert.equal(res.hookId, 'wh_old');
 
-  // 新工具路径不同：先删后加
+  // Do not remove or overwrite unrelated tools. Reuse the host's unquoted Windows command.
   const calls2 = [];
   const cliApi2 = {
     ...cliApi,
@@ -157,11 +168,17 @@ test('provision: reuses existing tool/automation; cleans up created automation o
     addBotTool: async () => { calls2.push('add'); },
     removeBotTool: async () => { calls2.push('rm'); },
   };
-  await provisionConnection({
-    cli: 'orca', rpcCall: async () => ({ url: 'https://hooks.example/u' }), mcpPath: 'C:/x/mcp-bridge.mjs',
+  const params = {
+    cli: 'orca', rpcCall: async () => ({ url: 'https://hooks.example/u' }),
+    mcpPath: 'C:\\Users\\Demo Person\\.orca-wecom-connector\\mcp-bridge.mjs',
     bot: { id: 'b1', name: 'Coder' }, connectionName: 'Coder', cliApi: cliApi2, sleepImpl: async () => {},
-  });
-  assert.deepEqual(calls2, ['rm', 'add']);
+  };
+  await assert.rejects(() => provisionConnection(params), /同名工具/);
+  for (const detail of [`node ${params.mcpPath}`, `node "${params.mcpPath}"`, `node ${params.mcpPath.replaceAll('\\', '/')}`]) {
+    cliApi2.listBotTools = async () => ({ own: [{ name: 'wecom-connector', detail }] });
+    assert.equal((await provisionConnection(params)).automationId, 'a-old');
+  }
+  assert.deepEqual(calls2, []);
 
   // 取回 webhook 失败：清理本次新建自动化
   const removed = [];

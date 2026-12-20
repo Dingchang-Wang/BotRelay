@@ -69,7 +69,7 @@ test('pure: ask reply parsing & allowlist', () => {
   assert.deepEqual(parseAskReply('自定义', ['A', 'B']), { answer: '自定义' });
   assert.deepEqual(parseAskReply('9', ['A']), { answer: '9' });
   assert.deepEqual(normalizeAllowedUsers([' a ', 'a', '', 'b']), ['a', 'b']);
-  assert.equal(isAllowedSender({ ownerUserId: '' }, 'u1'), true);
+  assert.equal(isAllowedSender({ ownerUserId: '' }, 'u1'), false);
   assert.equal(isAllowedSender({ ownerUserId: 'u1', allowedUsers: [] }, 'u1'), true);
   assert.equal(isAllowedSender({ ownerUserId: 'u1', allowedUsers: ['u2'] }, 'u2'), true);
   assert.equal(isAllowedSender({ ownerUserId: 'u1', allowedUsers: [] }, 'u2'), false);
@@ -81,9 +81,18 @@ test('pure: settings normalization', () => {
   const s = normalizeSettings({ gatewayUrl: 'bad', callbackPort: 99999, queueConcurrency: 9, pushProgress: false, askTimeoutSec: 10 });
   assert.equal(s.gatewayUrl, '');
   assert.equal(s.callbackPort, 65535);
-  assert.equal(s.queueConcurrency, 3);
+  assert.equal(s.queueConcurrency, 9);
+  assert.equal(normalizeSettings({ askTimeoutSec: 86400 }).askTimeoutSec, 86400);
   assert.equal(s.pushProgress, false);
   assert.equal(s.askTimeoutSec, 30);
   assert.equal(s.autoConnect, true);
   assert.equal(SETTING_DEFAULTS.pushProgress, true);
+});
+
+test('UTF-8 message segments preserve Chinese, blank lines and emoji within byte limits', () => {
+  const original = '中文🌐\n\n'.repeat(1500);
+  const parts = splitText(original);
+  assert.ok(parts.length > 1);
+  assert.ok(parts.every((p) => Buffer.byteLength(p) <= 4000 && !p.includes('\uFFFD')));
+  assert.equal(parts.map((p) => p.replace(/\n\(\d+\/\d+\)$/, '')).join(''), original);
 });

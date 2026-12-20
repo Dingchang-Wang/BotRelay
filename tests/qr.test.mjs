@@ -21,6 +21,9 @@ test('qr: parseGenerateResponse', () => {
   assert.deepEqual(ok, { ok: true, scode: 's1', authUrl: 'https://work.weixin.qq.com/x' });
   const bad = parseGenerateResponse({ data: { scode: 's1' } });
   assert.equal(bad.ok, false);
+  for (const auth_url of ['file:///not-web', 'http://work.weixin.qq.com', 'https://secret@work.weixin.qq.com/', 'invalid']) {
+    assert.equal(parseGenerateResponse({ data: { scode: 's1', auth_url } }).ok, false);
+  }
 });
 
 test('qr: parseQueryResponse statuses', () => {

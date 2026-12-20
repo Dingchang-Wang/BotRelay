@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { Bridge } from '../main.mjs';
-import { makeFakeOrca, FakeSocket, waitFor } from './helpers.mjs';
+import { makeFakeOrca, FakeSocket, waitFor, pairOwner } from './helpers.mjs';
 import { makeSteps } from '../lib/provision.mjs';
 
 test('bridge: dispatch does not wait for stream ack roundtrip', async () => {
@@ -49,6 +49,7 @@ test('bridge: dispatch does not wait for stream ack roundtrip', async () => {
     assert.equal(manual.ok, true);
     const rt = bridge.conns.get(manual.id);
     await waitFor(() => rt.conn?.online);
+    await pairOwner(bridge, rt);
     const sock = FakeSocket.instances.at(-1);
     sock.sent.length = 0;
 

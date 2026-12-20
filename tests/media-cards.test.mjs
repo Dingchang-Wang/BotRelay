@@ -5,7 +5,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  decryptFile, sniffFileType, sanitizeFileName, mediaPartsOf, saveInboundAttachments, filenameFromDisposition,
+  decryptFile, downloadAttachment, sniffFileType, sanitizeFileName, mediaPartsOf, saveInboundAttachments, filenameFromDisposition,
 } from '../lib/media.mjs';
 import { buildAskCard, buildResultCard, buildStopCard } from '../lib/cards.mjs';
 
@@ -72,7 +72,7 @@ test('media: saveInboundAttachments writes files and prompt lines', async () => 
       { downloadImpl: async () => { throw new Error('too_large'); } },
     );
     assert.equal(bad.files.length, 0);
-    assert.ok(bad.notice.includes('size limit'));
+    assert.ok(bad.notice.includes('超过大小限制'));
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
@@ -86,4 +86,53 @@ test('cards: structures', () => {
   const stop = buildStopCard({ taskId: 'stop_1', name: 'Bot' });
   assert.equal(stop.button_list[0].text, '停止');
   assert.equal(buildResultCard({ taskId: 't', title: '已回复', desc: 'A', color: 3 }).card_type, 'text_notice');
+});
+
+test('media checks plaintext size after padding and restricts redirects to secure links', async () => {
+  const media = Buffer.alloc(32, 5), key = crypto.randomBytes(32);
+  const item = { url: 'https://media.example/file', aeskey: key.toString('base64') };
+  const encrypted = encryptPayload(media, key);
+  const fetchImpl = async (url) => url === item.url
+    ? new Response(null, { status: 302, headers: { location: 'https://cdn.example/abc' } })
+    : new Response(encrypted, { headers: { 'content-length': String(encrypted.length) } });
+  assert.deepEqual((await downloadAttachment(item, { fetchImpl, maxBytes: 32 })).buffer, media);
+  await assert.rejects(downloadAttachment(item, { fetchImpl, maxBytes: 31 }), /too_large/);
+  let calls = 0;
+  const insecure = async () => {
+    calls++;
+    return new Response(null, { status: 302, headers: { location: 'http://cdn.example/abc' } });
+  };
+  await assert.rejects(downloadAttachment(item, { fetchImpl: insecure }), /invalid media URL/);
+  assert.equal(calls, 1);
+});
+
+test('many inbound files stream in order, preserve office names and remove incomplete downloads', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wecom-incoming-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const original = Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.alloc(512, 9)]);
+  const key = crypto.randomBytes(32);
+  const encrypted = encryptPayload(original, key);
+  const items = Array.from({ length: 15 }, (_, i) => ({
+    kind: 'file', aeskey: key.toString('base64'), url: 'https://media.example/' + i,
+  }));
+  const fetchImpl = async (url) => {
+    const i = Number(new URL(url).pathname.slice(1));
+    const bytes = i === 9 ? encrypted.subarray(0, -1) : encrypted;
+    return new Response(new ReadableStream({
+      start(controller) {
+        for (let offset = 0; offset < bytes.length; offset += 13) controller.enqueue(bytes.subarray(offset, offset + 13));
+        controller.close();
+      },
+    }), { headers: { 'content-disposition': 'attachment; filename="my report ' + i + '.xlsx"' } });
+  };
+  const saved = await saveInboundAttachments(items, dir, { fetchImpl });
+  assert.equal(saved.files.length, 14);
+  assert.equal(saved.files.at(-1).name, 'my report 14.xlsx');
+  assert.deepEqual(await fs.readFile(saved.files[3].path), original);
+  assert.ok(saved.notice.includes('第 10 个附件'));
+  assert.equal((await fs.readdir(dir)).length, 14);
+  const limited = await saveInboundAttachments(items.slice(0, 2), path.join(dir, 'limited'),
+    { maxTotalBytes: original.length, downloadImpl: async () => ({ buffer: original }) });
+  assert.equal(limited.files.length, 1);
+  assert.match(limited.notice, /存储预算/);
 });

@@ -59,6 +59,13 @@
   .meta code{color:var(--fg)}
   .actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}
   .note{font-size:11px;color:var(--warn);margin-top:5px}
+  .pair-box{margin:10px 0 6px;padding:10px 12px;border:1px solid var(--border);background:var(--muted);border-radius:8px;text-align:left}
+  .pair-box .row{margin:5px 0;gap:6px}
+  .pair-box code{font-size:14px;font-weight:600;letter-spacing:.04em;user-select:all;color:var(--fg)}
+  .pair-box .hint{line-height:1.6}
+  .edit-box .approval-toggle{display:flex;gap:6px;align-items:center;margin:12px 0 2px;color:var(--fg);font-size:12px}
+  .approval-toggle input{width:auto;flex-shrink:0;margin:0;accent-color:var(--accent)}
+  .pick-list button{font-size:11px;padding:2px 6px;margin:2px 4px 0 0;overflow-wrap:anywhere;max-width:100%}
   .edit-box{margin-top:9px;border-top:1px dashed var(--border);padding-top:8px}
   .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
   .form-grid .full{grid-column:1 / -1}
@@ -155,7 +162,7 @@
   <span id="topStatus" class="pill" aria-live="polite">加载中…</span>
   <span class="spacer"></span>
   <label class="small" style="margin:0;display:inline-flex;align-items:center;gap:4px;color:var(--fg2)">
-    <input type="checkbox" id="autoReconnect" style="width:auto"> 自动重连
+    <input type="checkbox" id="autoReconnect" style="width:auto"> 启动时连接
   </label>
   <button id="btnDiagnostics" class="small" title="复制脱敏诊断 JSON">诊断</button>
   <button id="btnRefresh" class="small">刷新</button>
@@ -173,7 +180,7 @@
     <select id="botSelect" aria-label="选择 Orca Bot"></select>
     <button id="btnQrStart" class="primary">扫码绑定</button>
   </div>
-  <div class="hint">用企业微信扫一扫，按提示创建「API 模式智能机器人」。绑定、Bot 工具注册、自动化创建与连接都会自动完成。</div>
+  <div class="hint">用企业微信扫码创建智能机器人。连接后，复制配对指令并私聊发送给机器人。</div>
   <div id="bindErr" class="err"></div>
 
   <details class="manual" id="manualCard">
@@ -246,6 +253,10 @@
     botsError: '',
     editing: null,
     confirmDelete: null,
+    confirmReset: null,
+    confirmUpgrade: null,
+    epoch: 0,
+    refresh: 0,
     qr: null,
     qrTimer: null,
     qrBusy: false,
@@ -283,7 +294,7 @@
     var ta = document.createElement('textarea');
     ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
     document.body.appendChild(ta); ta.select();
-    try { document.execCommand('copy'); toast('已复制' + (label ? '：' + label : '')); } catch (e) { toast('复制失败，请手动选择'); }
+    try { toast(document.execCommand('copy') ? '已复制' + (label ? '：' + label : '') : '复制失败，请手动选择'); } catch (e) { toast('复制失败，请手动选择'); }
     document.body.removeChild(ta);
   }
   function fmtRemain(sec) {
@@ -294,11 +305,23 @@
 
   // ---------------------------------------------------------------- 数据
   function loadState() {
+    var seq = ++state.refresh;
     return req('wecom.state').then(function (s) {
+      if (seq !== state.refresh) return;
       state.snapshot = s || {};
+      clearTimeout(state.pairTimer);
+      var now = Date.now();
+      var next = Infinity;
+      (state.snapshot.connections || []).forEach(function (c) {
+        if (c.pairingExpiresAt > now) next = Math.min(next, c.pairingExpiresAt);
+        if (c.pairingRetryAt > now) next = Math.min(next, c.pairingRetryAt);
+      });
+      if (isFinite(next)) state.pairTimer = setTimeout(loadState, next - now + 50);
       state.lastLogs = (state.snapshot && state.snapshot.logs) || [];
       render();
+      if (state.modalOpen && state.modalMode === 'connected') renderModal();
     }).catch(function (e) {
+      if (seq !== state.refresh) return;
       $('topStatus').textContent = '无法读取状态';
       $('topStatus').className = 'pill err';
       $('topStatus').title = String(e && e.message || e);
@@ -347,7 +370,7 @@
     top.textContent = s.statusText || '运行中';
     top.className = 'pill' + (s.online > 0 ? ' online' : '');
     $('topMeta').innerHTML = [
-      '版本 ' + esc(s.version || '1.0.5'),
+      '版本 ' + esc(s.version || '1.1.0'),
       '回调端口 ' + esc(s.callbackPort == null ? '未启动' : s.callbackPort),
       '队列 ' + esc(s.queuedTotal || 0) + ' · 在途 ' + esc(s.inflightTotal || 0),
       '超时 ' + esc((s.settings && s.settings.requestTimeoutSec) || 900) + 's',
@@ -375,20 +398,49 @@
   function renderConns(rows) {
     var host = $('connList');
     if (!rows.length) { host.innerHTML = '<div class="empty-state"><span class="empty-icon" aria-hidden="true">&#43;</span><div><strong>\u8FD8\u6CA1\u6709\u7ED1\u5B9A</strong><div class="small muted">\u5148\u9009\u62E9 Orca Bot\u5E76\u626B\u7801\u6216\u624B\u52A8\u586B\u5199 BotID / Secret\u5B8C\u6210\u7ED1\u5B9A</div></div></div>'; return; }
-    host.innerHTML = rows.map(connHtml).join('');
+    // Keep a live editor intact across push updates, including IME composition.
+    var old = state.editing && $('editor-' + state.editing);
+    var bucket = document.createElement('div');
+    bucket.innerHTML = rows.map(connHtml).join('');
+    if (old) {
+      var fresh = bucket.querySelector('.edit-box');
+      if (fresh && fresh.id === old.id && fresh.dataset.owner === old.dataset.owner &&
+          fresh.dataset.upgrade === old.dataset.upgrade && fresh.dataset.local === old.dataset.local &&
+          fresh.dataset.reset === old.dataset.reset && fresh.dataset.verified === old.dataset.verified) {
+        // Foreground typing must not lose focus to an automatic status refresh.
+        if (old.contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)) return;
+        fresh.replaceWith(old);
+      }
+    }
+    host.replaceChildren.apply(host, Array.from(bucket.childNodes));
+    var native = state.editing && $('e-native-' + state.editing);
+    if (native) native.onchange = function () {
+      $('e-approvers-' + state.editing).hidden = !native.checked;
+    };
+    var allMembers = state.editing && $('e-all-members-' + state.editing);
+    if (allMembers) allMembers.onchange = function () {
+      $('e-subset-' + state.editing).hidden = allMembers.checked;
+    };
     host.querySelectorAll('[data-act]').forEach(function (btn) {
+      if (btn._bound) return;
+      btn._bound = true;
       btn.addEventListener('click', function () {
         onConnAction(btn.getAttribute('data-act'), btn.getAttribute('data-id'));
       });
     });
     host.querySelectorAll('[data-save]').forEach(function (btn) {
+      if (btn._bound) return;
+      btn._bound = true;
       btn.addEventListener('click', function () { saveEdit(btn.getAttribute('data-id')); });
     });
-    host.querySelectorAll('[data-add-user]').forEach(function (btn) {
+    host.querySelectorAll('[data-add-user],[data-add-group]').forEach(function (btn) {
+      if (btn._bound) return;
+      btn._bound = true;
       btn.addEventListener('click', function () {
         var id = btn.getAttribute('data-id');
-        var user = btn.getAttribute('data-add-user');
-        var ta = $('e-allow-' + id);
+        var group = btn.getAttribute('data-add-group');
+        var user = group || btn.getAttribute('data-add-user');
+        var ta = $((group ? 'e-groups-' : 'e-allow-') + id);
         if (!ta || !user) return;
         var list = ta.value.split(/[,\n，;；\s]+/).map(function (s) { return s.trim(); }).filter(Boolean);
         if (list.indexOf(user) < 0) list.push(user);
@@ -396,6 +448,32 @@
         btn.disabled = true;
       });
     });
+  }
+
+  function connectionById(id) {
+    return ((state.snapshot || {}).connections || []).find(function (row) { return row.id === id; });
+  }
+
+  function pairBox(c, modal) {
+    if (!c || c.pairedOwner || (c.hasOwner && !c.pairingCode)) return '';
+    var valid = c.pairingCode && c.pairingExpiresAt > Date.now();
+    var h = '<div class="pair-box"><b>' + (c.hasOwner ? '验证当前所有者' : '最后一步 · 私聊配对') + '</b>';
+    if (valid) {
+      h += '<div class="row"><code class="mono">pair ' + esc(c.pairingCode) + '</code><span class="spacer"></span>' +
+        '<button type="button" class="primary" data-act="copy-pair" data-id="' + esc(c.id) + '">复制指令</button></div>';
+      h += '<div class="hint">在企业微信中私聊机器人，发送完整指令。' +
+        esc(new Date(c.pairingExpiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })) + ' 前有效，仅限使用一次。请勿发到群里。</div>';
+    } else {
+      h += '<div class="hint">配对码已失效，请在连接列表生成新码。</div>';
+    }
+    if (!modal) {
+      if (c.pairingRetryAt > Date.now()) {
+        h += '<div class="hint">' + esc(new Date(c.pairingRetryAt).toLocaleTimeString()) + ' 后可重新生成。</div>';
+      } else {
+        h += '<button type="button" class="link" data-act="regen-pair" data-id="' + esc(c.id) + '">重新生成配对码</button>';
+      }
+    }
+    return h + '</div>';
   }
 
   function connHtml(c) {
@@ -408,9 +486,16 @@
     h += '<div class="meta">';
     h += '<span>Orca Bot <code class="mono">' + esc(c.orcaBotName || '—') + '</code></span>';
     h += '<span>机器人 <code class="mono">' + esc(c.botIdMasked || '—') + '</code></span>';
-    h += '<span>所有者 <code class="mono">' + esc(c.ownerName || c.ownerUserId || '待首条消息绑定') + '</code></span>';
+    h += '<span>所有者 <code class="mono">' + esc(c.ownerName || c.ownerUserId || '待私聊配对') + '</code></span>';
     h += '<span>最后活动 ' + esc(c.lastActivityText || '—') + '</span>';
     h += '</div>';
+    if (c.pendingPrompts || c.pendingReplies) {
+      var pending = [];
+      if (c.pendingPrompts) pending.push('等待确认或回复 ' + esc(c.pendingPrompts) + ' 条');
+      if (c.pendingReplies) pending.push('待送达 ' + esc(c.pendingReplies) + ' 条');
+      h += '<div class="hint">' + pending.join(' · ') + '</div>';
+    }
+    h += pairBox(c, false);
     if (c.detail) {
       h += '<div class="note">' + esc(c.detail) + '</div>';
     }
@@ -425,19 +510,26 @@
     h += '<button data-act="delete" data-id="' + esc(c.id) + '" class="danger">' + (deleting ? '确认删除' : '删除') + '</button>';
     h += '</div>';
     if (deleting) {
-      h += '<div class="delete-confirm" role="alert"><span class="confirm-copy">确认删除此连接？本地 Secret、Webhook URL、队列、历史和对应自动化都会清除。</span><button data-act="delete-cancel" data-id="' + esc(c.id) + '">取消</button></div>';
+      h += '<div class="delete-confirm" role="alert"><span class="confirm-copy">确认删除此连接？将清除本地凭证、队列和历史。' + (c.automationOwned ? '专用自动化也会移除。' : '保留已有自动化。') + '</span><button data-act="delete-cancel" data-id="' + esc(c.id) + '">取消</button></div>';
     }
 
     if (editing) {
-      h += '<div class="edit-box">';
-      h += '<label>连接名称</label><input id="e-name-' + esc(c.id) + '" value="' + esc(c.name) + '">';
-      h += '<label>谁可以提问（额外 userid，逗号、空格或换行分隔；所有者始终可以）</label>';
-      h += '<textarea id="e-allow-' + esc(c.id) + '" placeholder="zhangsan, lisi">' + esc((c.allowedUsers || []).join('\n')) + '</textarea>';
-      h += '<div class="hint">所有者：' + esc(c.ownerName ? c.ownerName + '（' + (c.ownerUserId || '') + '）' : '尚未绑定（第一个给机器人发消息的人会自动成为所有者）') + '</div>';
-      if (c.pairingCode) {
-        h += '<div class="hint">配对码：<code class="mono">' + esc(c.pairingCode) + '</code>（在私聊发送 <code>pair ' + esc(c.pairingCode) + '</code> 可重新绑定所有者）</div>';
+      var reset = state.confirmReset === c.id;
+      var upgrade = state.confirmUpgrade === c.id;
+      h += '<div class="edit-box" id="editor-' + esc(c.id) + '" data-owner="' + esc(c.ownerUserIdFull) +
+        '" data-local="' + !!c.localRequest + '" data-upgrade="' + upgrade + '" data-verified="' + !!c.pairedOwner + '" data-reset="' + reset + '">';
+      h += '<label for="e-name-' + esc(c.id) + '">连接名称</label><input id="e-name-' + esc(c.id) + '" value="' + esc(c.name) + '">';
+      if (c.localRequest) {
+        h += '<div class="hint">本机读取 · Webhook 仅携带请求编号，正文和附件信息由 Bot 从本机读取。</div>';
+      } else {
+        h += '<div class="hint">旧版 Webhook 会携带正文、历史和附件信息。 <button class="link" data-act="upgrade" data-id="' + esc(c.id) + '">切换到本机读取</button></div>';
+        if (upgrade) h += '<div class="delete-confirm" role="alert"><span>将更新此连接的默认自动化提示词，保留原 Webhook。自定义提示词不会被覆盖。</span>' +
+          '<button data-act="upgrade-cancel" data-id="' + esc(c.id) + '">取消</button><button class="primary" data-act="upgrade-apply" data-id="' + esc(c.id) + '">确认切换</button></div>';
       }
-      var seen = (c.seenPeople || []).filter(function (p) { return (c.allowedUsers || []).indexOf(p.id) < 0; });
+      h += '<label for="e-allow-' + esc(c.id) + '">谁可以提问 · 成员</label>';
+      h += '<textarea id="e-allow-' + esc(c.id) + '" placeholder="输入成员 userid，用逗号或换行分隔">' + esc((c.allowedUsers || []).join('\n')) + '</textarea>';
+      h += '<div class="hint">所有者和单独邀请的成员可提问、回答追问和停止任务。请在下方核对审批权限。</div>';
+      var seen = (c.seenPeople || []).filter(function (p) { return p.id !== c.ownerUserIdFull && (c.allowedUsers || []).indexOf(p.id) < 0; });
       if (seen.length) {
         h += '<div class="hint">见过的成员（点击加入名单）：';
         seen.slice(0, 12).forEach(function (p) {
@@ -446,9 +538,34 @@
         });
         h += '</div>';
       }
-      h += '<div class="actions"><button class="primary" data-save="1" data-id="' + esc(c.id) + '">保存</button>' +
-           '<button type="button" data-act="regen-pair" data-id="' + esc(c.id) + '">重新生成配对码</button>' +
-           '<button type="button" data-act="reset-owner" data-id="' + esc(c.id) + '">解除所有者</button></div>';
+      h += '<label for="e-groups-' + esc(c.id) + '">谁可以提问 · 群聊</label>';
+      h += '<textarea id="e-groups-' + esc(c.id) + '" placeholder="输入群 chatid，用逗号或换行分隔">' + esc((c.allowedGroups || []).join('\n')) + '</textarea>';
+      h += '<div class="hint">这些群中的所有人都可 @ 机器人提问。群授权不包含回答、停止任务或审批权限。</div>';
+      var groups = (c.seenGroups || []).filter(function (id) { return (c.allowedGroups || []).indexOf(id) < 0; });
+      if (groups.length) {
+        h += '<div class="pick-list hint">最近的群聊 ';
+        groups.slice(-8).forEach(function (g) {
+          h += '<button type="button" data-add-group="' + esc(g) + '" data-id="' + esc(c.id) + '">' + esc(g) + '</button>';
+        });
+        h += '</div>';
+      }
+      h += '<label class="approval-toggle"><input type="checkbox" id="e-native-' + esc(c.id) + '"' +
+        (c.nativePrompts ? ' checked' : '') + (!c.pairedOwner ? ' disabled' : '') + '>通过私聊接收 Orca 审批和问题</label>';
+      h += '<div class="hint">发起人可在私聊查看操作详情、回答问题，并选择 Orca 提供的授权范围，包括长期规则。群里只发提醒。</div>';
+      h += '<div id="e-approvers-' + esc(c.id) + '"' + (!c.nativePrompts ? ' hidden' : '') + '>';
+      h += '<label class="approval-toggle"><input type="checkbox" id="e-all-members-' + esc(c.id) + '"' +
+        (c.approveAllMembers ? ' checked' : '') + '>允许所有单独邀请的成员审批自己的任务</label>';
+      h += '<div id="e-subset-' + esc(c.id) + '"' + (c.approveAllMembers ? ' hidden' : '') + '>';
+      h += '<label for="e-trusted-' + esc(c.id) + '">允许审批的受邀成员</label>';
+      h += '<textarea id="e-trusted-' + esc(c.id) + '" placeholder="留空时仅所有者可审批">' + esc((c.approvalUsers || []).join('\n')) + '</textarea></div>';
+      h += '<div class="hint">获授权的成员可以批准 Bot 在你的电脑上执行操作。请仅邀请信任的人。</div></div>';
+      if (c.hasOwner && !c.pairedOwner) {
+        h += '<div class="hint">旧连接需要用配对码验证当前所有者后才能开启。 <button class="link" data-act="verify-owner" data-id="' + esc(c.id) + '">验证所有者</button></div>';
+      }
+      h += '<div class="actions"><button class="primary" data-save="1" data-id="' + esc(c.id) + '">保存</button>';
+      if (c.hasOwner) h += '<button class="danger" data-act="reset-owner" data-id="' + esc(c.id) + '">' + (reset ? '确认解除' : '解除所有者') + '</button>';
+      h += '</div>';
+      if (reset) h += '<div class="delete-confirm" role="alert"><span>解除绑定会停止当前任务，清空成员和群聊授权，并关闭私聊审批。之后需重新配对。</span><button data-act="reset-cancel" data-id="' + esc(c.id) + '">取消</button></div>';
       h += '<div class="err" id="e-err-' + esc(c.id) + '"></div>';
       h += '<div class="hint">自动化：' + esc(c.automationIdMasked || '—') + ' · Webhook：' + esc(c.webhookHint || (c.hasWebhook ? '已保存' : '未配置')) + '</div>';
       h += '</div>';
@@ -469,17 +586,53 @@
   // ---------------------------------------------------------------- 连接操作
   function onConnAction(act, id) {
     if (act === 'edit-toggle') {
+      state.confirmReset = null;
+      state.confirmUpgrade = null;
       state.editing = state.editing === id ? null : id;
       render();
       return;
     }
-    if (act === 'regen-pair') {
-      req('wecom.conn.update', { id: id, regeneratePairing: true }).then(function () { toast('已生成新配对码'); loadState(); }).catch(showErr);
+    if (act === 'upgrade' || act === 'upgrade-cancel') {
+      state.confirmUpgrade = act === 'upgrade' ? id : null;
+      render();
       return;
     }
-    if (act === 'reset-owner') {
-      if (!window.confirm('确定解除当前所有者？下一个发消息的人（或使用新配对码的人）会成为新所有者。')) return;
-      req('wecom.conn.update', { id: id, resetOwner: true }).then(function () { toast('已解除所有者'); loadState(); }).catch(showErr);
+    if (act === 'upgrade-apply' && state.confirmUpgrade === id) {
+      req('wecom.conn.update', { id: id, upgradeRequestMode: true }, 40000).then(function (r) {
+        if (!r || !r.ok) throw new Error((r && r.error) || '切换失败');
+        state.confirmUpgrade = null;
+        toast('已切换为本机读取');
+        return loadState();
+      }).catch(function (e) {
+        if ($('e-err-' + id)) $('e-err-' + id).textContent = e.message;
+        else showErr(e);
+      });
+      return;
+    }
+    if (act === 'copy-pair') {
+      var c = connectionById(id) || (state.qr || {}).connection;
+      if (!c || !c.pairingCode || c.pairingExpiresAt <= Date.now()) { toast('配对码已失效'); loadState(); return; }
+      copy('pair ' + c.pairingCode, '配对指令');
+      return;
+    }
+    if (act === 'reset-cancel') {
+      state.confirmReset = null;
+      render();
+      return;
+    }
+    if (act === 'reset-owner' && state.confirmReset !== id) {
+      state.confirmReset = id;
+      render();
+      return;
+    }
+    if (act === 'regen-pair' || act === 'verify-owner' || act === 'reset-owner') {
+      var reset = act === 'reset-owner';
+      req('wecom.conn.update', { id: id, resetOwner: reset, regeneratePairing: !reset }).then(function (r) {
+        if (!r || !r.ok) throw new Error((r && r.error) || '未能更新配对设置');
+        state.confirmReset = null;
+        toast(reset ? '已解除绑定，请重新配对' : '已生成新配对码');
+        return loadState();
+      }).catch(showErr);
       return;
     }
     if (act === 'connect') {
@@ -526,6 +679,10 @@
       id: id,
       name: $('e-name-' + id).value,
       allowedUsers: $('e-allow-' + id).value,
+      allowedGroups: $('e-groups-' + id).value,
+      nativePrompts: $('e-native-' + id).checked,
+      approveAllMembers: $('e-all-members-' + id).checked,
+      approvalUsers: $('e-native-' + id).checked && !$('e-all-members-' + id).checked ? $('e-trusted-' + id).value : '',
     };
     req('wecom.conn.update', input).then(function (r) {
       if (r && r.ok) { state.editing = null; toast('已保存'); loadState(); return; }
@@ -545,8 +702,9 @@
     renderModal();
   }
   function closeModal() {
+    ++state.epoch;
     stopQrPolling();
-    if (state.qr && state.modalMode !== 'connected') {
+    if (state.qr && state.qr.scode && state.modalMode !== 'connected') {
       req('wecom.qr.cancel', { scode: state.qr.scode }).catch(function () {});
     }
     state.qr = null;
@@ -597,8 +755,11 @@
         h += '<div class="success-mark">✓</div>';
         h += '<p class="lead"><b>已连接</b></p>';
         h += '<p class="status-line">企业微信助手「' + esc(conn.name || qr.orcaBotName || '') + '」已绑定到 Orca Bot「' + esc(qr.orcaBotName || '') + '」。</p>';
-        h += '<div class="hint">给企业微信里的机器人发条消息试试吧。</div>';
+        var current = connectionById(conn.id) || conn;
+        h += current.hasOwner ? '<div class="hint">配对成功，可以开始提问了。</div>' : pairBox(current, true);
         body.innerHTML = h;
+        var copyBtn = body.querySelector('[data-act="copy-pair"]');
+        if (copyBtn) copyBtn.addEventListener('click', function () { onConnAction('copy-pair', conn.id); });
         foot.innerHTML = '<span></span><button id="qrDone" class="primary">完成</button>';
         $('qrDone').addEventListener('click', closeModal);
         return;
@@ -617,9 +778,9 @@
       if (qr.error) h += '<div class="alert">' + esc(qr.error) + '</div>';
       body.innerHTML = h;
       if (mode === 'failed') {
-        foot.innerHTML = '<button id="qrCancel">关闭</button><span class="spacer"></span><button id="qrRetry" class="primary">重新扫码</button>';
+        foot.innerHTML = '<button id="qrCancel">关闭</button>' + (qr.connection ? '' : '<span class="spacer"></span><button id="qrRetry" class="primary">重新扫码</button>');
         $('qrCancel').addEventListener('click', closeModal);
-        $('qrRetry').addEventListener('click', function () { startQrFlow(); });
+        if ($('qrRetry')) $('qrRetry').addEventListener('click', function () { startQrFlow(); });
       } else {
         foot.innerHTML = '<span class="small muted">请稍候，不要关闭此窗口…</span><span class="spacer"></span><button id="qrCancel" disabled>取消</button>';
       }
@@ -649,8 +810,13 @@
     stopQrPolling();
     state.qr = null;
     state.qrBusy = true;
+    var epoch = ++state.epoch;
     openModal('qr');
     req('wecom.qr.start', { orcaBotId: botId }, 60000).then(function (r) {
+      if (epoch !== state.epoch) {
+        if (r && r.scode) req('wecom.qr.cancel', { scode: r.scode }).catch(function () {});
+        return;
+      }
       state.qrBusy = false;
       if (!r || !r.ok) {
         state.qr = { status: 'error', error: (r && r.error) || '生成二维码失败', message: '生成二维码失败' };
@@ -661,6 +827,7 @@
       renderModal();
       state.qrTimer = setInterval(pollQrOnce, 1000);
     }).catch(function (e) {
+      if (epoch !== state.epoch) return;
       state.qrBusy = false;
       state.qr = { status: 'error', error: String(e && e.message || e), message: '生成二维码失败' };
       renderModal();
@@ -669,7 +836,11 @@
 
   function pollQrOnce() {
     if (!state.qr || !state.qr.scode || !state.modalOpen) { stopQrPolling(); return; }
+    var epoch = state.epoch;
+    if (state.polling === epoch) return;
+    state.polling = epoch;
     req('wecom.qr.poll', { scode: state.qr.scode }).then(function (r) {
+      if (epoch !== state.epoch) return;
       if (!r || !r.ok) {
         stopQrPolling();
         state.qr = { status: 'error', error: (r && r.error) || '扫码会话已失效', message: '扫码会话已失效' };
@@ -692,13 +863,16 @@
         return;
       }
       if (r.status === 'error' || r.status === 'expired' || r.status === 'cancel') {
+        if (r.connection) loadState();
         stopQrPolling();
         if (r.status === 'error') state.modalMode = 'failed';
         renderModal();
         return;
       }
       renderModal();
-    }).catch(function () { /* 下一拍重试 */ });
+    }).catch(function () { /* 下一拍重试 */ }).finally(function () {
+      if (state.polling === epoch) state.polling = null;
+    });
   }
 
   // ---------------------------------------------------------------- 手动绑定
@@ -719,7 +893,7 @@
       $('btnManualSave').textContent = '添加并连接';
       if (r && r.ok) {
         $('mName').value = ''; $('mBotId').value = ''; $('mSecret').value = '';
-        toast('已添加并开始连接');
+        toast('配置已保存，请在连接列表查看私聊配对指令');
         loadState();
         return;
       }
@@ -752,10 +926,10 @@
   $('btnManualSave').addEventListener('click', saveManual);
   $('autoReconnect').addEventListener('change', function (e) {
     var v = e.target.checked;
-    req('wecom.settings.setAutoConnect', { value: v }).then(function () {
-      toast('已保存自动重连设置');
+    req('wecom.settings.setAutoConnect', { value: v }).then(function (r) {
+      toast(r && r.persisted ? '已保存启动时连接设置' : '仅本次运行生效，请在 Orca 插件设置中修改');
     }).catch(function () {
-      toast('切换失败；可到 Orca 设置 → 插件 → 企业微信连接器修改 autoConnect');
+      toast('保存失败，请在 Orca 插件设置中修改 autoConnect');
       e.target.checked = !v;
     });
   });
@@ -786,12 +960,12 @@
     }
     if (name === 'wecom.state') {
       return {
-        version: '1.0.5', statusText: '运行中 · 已连接 2 个', online: 2, total: 2, queuedTotal: 0, inflightTotal: 0,
+        version: '1.1.0', statusText: '运行中 · 已连接 2 个', online: 2, total: 2, queuedTotal: 0, inflightTotal: 0,
         callbackPort: 51234, mcpPath: '~/.orca-wecom-connector/mcp-bridge.mjs',
         settings: { requestTimeoutSec: 900, queueConcurrency: 1, autoConnect: true },
         connections: [
-          { id: 'c_demo1', name: 'Engineering Bot', botIdMasked: 'wecom…abcd', orcaBotName: 'Engineering Bot', hasWebhook: true, status: 'online', statusLabel: '在线', detail: '', queue: 0, inflight: 0, ownerName: 'Demo User', ownerUserId: 'demo-…user', allowedUsers: [], automationIdMasked: 'auto…demo', webhookHint: 'https://…/', lastActivityText: '10:00:12' },
-          { id: 'c_demo2', name: 'Operations Bot', botIdMasked: 'wecom…efgh', orcaBotName: 'Operations Bot', hasWebhook: true, status: 'online', statusLabel: '在线', detail: '', queue: 0, inflight: 0, ownerName: 'Demo User', ownerUserId: 'demo-…user', allowedUsers: [], automationIdMasked: 'auto…ops', webhookHint: 'https://…/', lastActivityText: '10:00:09' }
+          { localRequest: true, id: 'c_demo1', name: 'Engineering Bot', botIdMasked: 'wecom…abcd', orcaBotName: 'Engineering Bot', hasWebhook: true, status: 'online', statusLabel: '在线', detail: '', queue: 0, inflight: 0, hasOwner: true, pairedOwner: true, ownerName: 'Demo User', ownerUserId: 'demo-…user', allowedUsers: [], automationIdMasked: 'auto…demo', webhookHint: 'https://…/', lastActivityText: '10:00:12' },
+          { localRequest: true, id: 'c_demo2', name: 'Operations Bot', botIdMasked: 'wecom…efgh', orcaBotName: 'Operations Bot', hasWebhook: true, status: 'online', statusLabel: '在线', detail: '', queue: 0, inflight: 0, hasOwner: true, pairedOwner: true, ownerName: 'Demo User', ownerUserId: 'demo-…user', allowedUsers: [], automationIdMasked: 'auto…ops', webhookHint: 'https://…/', lastActivityText: '10:00:09' }
         ]
       };
     }

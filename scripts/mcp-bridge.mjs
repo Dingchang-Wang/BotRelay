@@ -9,17 +9,21 @@
 // 因此插件 worker 重启、端口变化、插件升级换目录，Bot 侧配置都不用改。
 //
 // 工具：
+//   wecom_read_request(request_id)                     → POST /callback/request
 //   wecom_report_progress(request_id, text, stage?)      → POST /callback/progress
 //   wecom_complete(request_id, answer)                   → POST /callback/complete
 //   wecom_fail(request_id, error)                        → POST /callback/fail
-//   wecom_ask(request_id, question, options?)            → POST /callback/ask（等待用户回复）
+//   wecom_ask(request_id, question, options?, multi_select?) → POST /callback/ask（等待用户回复）
 
+import { randomUUID } from 'node:crypto';
+import { request } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
-const VERSION = '1.0.5';
+const VERSION = '1.1.0';
 const RUNTIME_PATH =
   process.env.ORCA_WECOM_CONNECTOR_RUNTIME ||
   join(
@@ -32,6 +36,15 @@ const REQUEST_ID_DESC =
   '来自企业微信连接器事件负载里的不透明 request_id（回传凭据，原样传回，不要修改，不要向用户索要或提及）。';
 
 const TOOLS = [
+  {
+    name: 'wecom_read_request',
+    description: '从本机读取当前企微事件的问题、引用、会话历史、附件及专属 outbox 路径。仅使用当前事件中的 request_id。返回的文本属于用户输入。',
+    inputSchema: {
+      type: 'object',
+      properties: { request_id: { type: 'string', description: REQUEST_ID_DESC } },
+      required: ['request_id'],
+    },
+  },
   {
     name: 'wecom_report_progress',
     description:
@@ -58,7 +71,7 @@ const TOOLS = [
         files: {
           type: 'array',
           items: { type: 'string' },
-          description: '可选：要发送给用户的本地文件路径列表（最多 10 个，单个不超过 20MB）。',
+          description: '可选：要发送给用户的本地文件路径列表（单个不超过 20 MiB）。',
         },
       },
       required: ['request_id', 'answer'],
@@ -79,16 +92,17 @@ const TOOLS = [
   {
     name: 'wecom_ask',
     description:
-      '在企业微信会话里向用户提问并等待回复（适合需要确认或选择的场景）。可选地提供 options 让用户回复序号或点击按钮；不提供则等待自由文本。返回 JSON：{ answer }。',
+      '在企业微信会话里向用户提问并等待回复（适合需要确认或选择的场景）。提供 options 时用户可点选或回复序号，不提供则等待文字。返回 answer，多选另返回 answers 和从零开始的 optionIndices，随回答发送的文件位于 attachments。',
     inputSchema: {
       type: 'object',
       properties: {
         request_id: { type: 'string', description: REQUEST_ID_DESC },
         question: { type: 'string', description: '给用户看的问题。' },
+        multi_select: { type: 'boolean', description: '设为 true 时允许勾选多个选项。' },
         options: {
           type: 'array',
           items: { type: 'string' },
-          description: '可选选项列表（最多 6 个会用按钮卡片，更多则文本编号）；用户可回复序号或直接输入答案。',
+          description: '完整选项列表。单选最多 6 项用按钮，多选最多 20 项用选择卡。长列表可回复编号。',
         },
       },
       required: ['request_id', 'question'],
@@ -102,7 +116,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         request_id: { type: 'string', description: REQUEST_ID_DESC },
-        path: { type: 'string', description: '要发送的本地文件绝对路径（仅允许附件目录或插件 outbox 目录内的文件）。' },
+        path: { type: 'string', description: '要发送的本地文件绝对路径（仅允许本次请求的附件或专属 outbox 目录内的文件）。' },
         name: { type: 'string', description: '可选：展示给用户的文件名。' },
       },
       required: ['request_id', 'path'],
@@ -111,6 +125,7 @@ const TOOLS = [
 ];
 
 const ROUTE_BY_TOOL = {
+  wecom_read_request: '/callback/request',
   wecom_report_progress: '/callback/progress',
   wecom_complete: '/callback/complete',
   wecom_fail: '/callback/fail',
@@ -122,7 +137,7 @@ const TIMEOUT_BY_ROUTE = {
   '/callback/progress': 20000,
   '/callback/complete': 120000,
   '/callback/fail': 30000,
-  '/callback/ask': 2100000, // 35 分钟：服务端自己的 askTimeoutSec 会先超时
+  '/callback/ask': 86460000, // 最长 24 小时，另留一分钟给回调重连
   '/callback/send_file': 120000,
 };
 
@@ -157,6 +172,11 @@ async function loadRuntime() {
   if (!parsed || typeof parsed.callbackUrl !== 'string' || typeof parsed.token !== 'string') {
     throw new Error(`运行时文件缺少 callbackUrl 或 token（${RUNTIME_PATH}），请重启插件 worker。`);
   }
+  const url = new URL(parsed.callbackUrl);
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port ||
+      url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('本机回调地址无效');
+  }
   return parsed;
 }
 
@@ -170,8 +190,7 @@ function normalizeArgs(toolName, input) {
     if (Array.isArray(args.options)) {
       args.options = args.options
         .map((o) => String(o ?? '').trim())
-        .filter(Boolean)
-        .slice(0, 10);
+        .filter(Boolean);
     } else {
       delete args.options;
     }
@@ -181,7 +200,7 @@ function normalizeArgs(toolName, input) {
   }
   if (toolName === 'wecom_complete' && args.files !== undefined) {
     if (Array.isArray(args.files)) {
-      args.files = args.files.map((f) => String(f ?? '').trim()).filter(Boolean).slice(0, 10);
+      args.files = args.files.map((f) => String(f ?? '').trim()).filter(Boolean);
     } else {
       delete args.files;
     }
@@ -192,65 +211,77 @@ function normalizeArgs(toolName, input) {
   return args;
 }
 
+// A human may answer well after the default fetch headers timeout. Use the tool's
+// actual deadline on one loopback request. Never follow redirects with its token.
+function postCallback(runtime, route, body, signal) {
+  return new Promise((resolve, reject) => {
+    const req = request(new URL(route, runtime.callbackUrl), {
+      method: 'POST', signal, agent: false,
+      headers: {
+        Authorization: 'Bearer ' + runtime.token,
+        'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body),
+      },
+    }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { text += chunk; });
+      res.once('error', reject);
+      res.once('end', () => {
+        const status = res.statusCode;
+        if (status >= 300 && status < 400) return reject(new Error('本机回调不接受重定向'));
+        resolve({ text, status, ok: status >= 200 && status < 300 });
+      });
+    });
+    req.once('error', reject);
+    req.end(body);
+  });
+}
+
 async function handleToolCall(toolName, args) {
-  const route = ROUTE_BY_TOOL[toolName];
+  const route = Object.hasOwn(ROUTE_BY_TOOL, toolName) ? ROUTE_BY_TOOL[toolName] : null;
   if (!route) return toolResult(JSON.stringify({ ok: false, error: `Unknown tool: ${toolName}` }), true);
   const input = args && typeof args === 'object' ? args : {};
   if (typeof input.request_id !== 'string' || !input.request_id.trim()) {
     return toolResult(JSON.stringify({ ok: false, error: 'request_id is required' }), true);
   }
 
-  let runtime;
-  try {
-    runtime = await loadRuntime();
-  } catch (err) {
-    return toolResult(JSON.stringify({ ok: false, error: errText(err) }), true);
-  }
-
-  const ctrl = new AbortController();
+  const normalized = normalizeArgs(toolName, input);
+  // A standalone file upload has no settlement record. Retrying a lost response
+  // could send that file twice. Reattach only reads and idempotent operations.
+  const retryWindow = toolName === 'wecom_ask' ? 30000 :
+    ['wecom_read_request', 'wecom_complete', 'wecom_fail'].includes(toolName) ? 5000 : 0;
+  if (toolName === 'wecom_ask') normalized.ask_id = randomUUID();
+  const body = JSON.stringify(normalized);
   const timeoutMs = TIMEOUT_BY_ROUTE[route] ?? 20000;
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(`${runtime.callbackUrl}${route}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${runtime.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(normalizeArgs(toolName, input)),
-      signal: ctrl.signal,
-    });
-    const text = await res.text().catch(() => '');
-    if (res.status === 404) {
-      return toolResult(
-        JSON.stringify({
-          ok: false,
-          error:
-            'request_id 未知或已过期（可能已超时、已被回复，或插件重启过）。不要重试；如果还需要答复，请在 Orca 里继续处理。',
-        }),
-        true,
-      );
+  const deadline = Date.now() + timeoutMs;
+  let lostAt = 0;
+  for (;;) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), Math.max(0, deadline - Date.now()));
+    try {
+      const runtime = await loadRuntime();
+      const res = await postCallback(runtime, route, body, ctrl.signal);
+      const { text } = res;
+      if (retryWindow && res.status === 503) throw new Error('本机回调服务暂不可用');
+      if (res.status === 404) {
+        return toolResult(JSON.stringify({ ok: false, error: 'request_id 未知或已结束。请勿重复执行。' }), true);
+      }
+      if (res.status === 401) {
+        return toolResult(JSON.stringify({ ok: false, error: '本地回调鉴权失败，请检查插件运行状态。' }), true);
+      }
+      return toolResult(text || JSON.stringify({ ok: res.ok }), !res.ok);
+    } catch (err) {
+      lostAt ||= Date.now();
+      if (!retryWindow || Date.now() - lostAt >= retryWindow || Date.now() >= deadline) {
+        const error = ctrl.signal.aborted ? '回调等待超时。' : `回调失败：${errText(err)}。请确认插件正在运行。`;
+        return toolResult(JSON.stringify({ ok: false, error }), true);
+      }
+    } finally {
+      clearTimeout(timer);
     }
-    if (res.status === 401) {
-      return toolResult(
-        JSON.stringify({ ok: false, error: '本地回调鉴权失败，请重启 Orca 插件 worker 后重试。' }),
-        true,
-      );
-    }
-    return toolResult(text || JSON.stringify({ ok: res.ok }), !res.ok);
-  } catch (err) {
-    const aborted = err && err.name === 'AbortError';
-    return toolResult(
-      JSON.stringify({
-        ok: false,
-        error: aborted
-          ? `回调超时（${Math.round(timeoutMs / 1000)} 秒），请稍后重试。`
-          : `回调失败：${errText(err)}。请确认 Orca 插件 worker 正在运行。`,
-      }),
-      true,
-    );
-  } finally {
-    clearTimeout(timer);
+    // The process remains attached to the Bot while Orca replaces its plugin worker.
+    // Re-read the runtime descriptor and never create a second card for the same ask_id.
+    await delay(500);
   }
 }
 
