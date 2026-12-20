@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "wecom-connector",
   "name": "WeCom Connector",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Use Orca Bots in WeCom chats with QR setup, live progress, file sharing, private approvals, and multi-select questions.",
   "author": {
     "name": "Dingchang-Wang",

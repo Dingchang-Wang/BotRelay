@@ -144,6 +144,14 @@
   .meta>span{display:inline-flex;align-items:center;gap:5px}
   .meta .ico,.conn-tools .ico{width:15px;height:15px}
   .meta .pending{color:var(--warn)}
+  .checks{margin-top:12px;padding:9px 12px;border-radius:9px;background:var(--soft);font-size:12px}
+  .check-row{display:grid;grid-template-columns:5.5em 3em 1fr;gap:6px;padding:3px 0}
+  .check-row .ok{color:var(--ok)}
+  .check-row .err,.secret-result{color:var(--danger)}
+  .check-head{display:flex;align-items:center;justify-content:space-between}
+  .credentials{margin-top:8px;font-size:12px}
+  .credentials summary{cursor:pointer;color:var(--accent);width:fit-content;padding:4px 0}
+  .credentials input{margin:8px 0}
   .conn-tools{display:flex;gap:4px;border-top:1px solid var(--line);padding:6px calc(var(--pad) - 6px);flex-wrap:wrap}
   .conn-tools button{font-size:12px;min-height:30px;border-radius:7px;padding:3px 8px;gap:5px}
   .conn-tools button:last-child{margin-left:auto}
@@ -375,6 +383,7 @@
     bots: [],
     botsError: '',
     editing: null,
+    tests: new Map(),
     binding: false,
     manualBusy: false,
     confirmDelete: null,
@@ -554,7 +563,7 @@
     $('metricPending').textContent = rows.reduce(function (n, c) { return n + (c.pendingPrompts || 0); }, 0);
     $('listHint').textContent = rows.length;
     $('topMeta').innerHTML = [
-      ['插件版本', s.version || '1.2.0'],
+      ['插件版本', s.version || '1.2.1'],
       ['回调端口', s.callbackPort == null ? '未启动' : s.callbackPort],
       ['请求超时', (settings.requestTimeoutSec || 540) + ' 秒'],
       ['并发数', settings.queueConcurrency || 3],
@@ -666,6 +675,18 @@
     return h + '</div>';
   }
 
+  function checksHtml(test, id) {
+    if (!test || test.busy) return '';
+    var h = '<div class="checks" role="status"><div class="check-head"><strong>上次检查 · ' +
+      esc(test.time) + '</strong><button class="link" data-act="dismiss-test" data-id="' + id + '">收起</button></div>';
+    (test.checks || []).forEach(function (check) {
+      var tag = check.ok === null ? 'muted' : check.ok ? 'ok' : 'err';
+      h += '<div class="check-row"><span>' + esc(check.label) + '</span><strong class="' + tag + '">' +
+        (check.ok === null ? '跳过' : check.ok ? '通过' : '失败') + '</strong><span>' + esc(check.detail) + '</span></div>';
+    });
+    return h + '</div>';
+  }
+
   function connHtml(c) {
     var editing = state.editing === c.id;
     var id = esc(c.id);
@@ -683,9 +704,16 @@
     if (c.pendingReplies) h += '<span>待送达 ' + esc(c.pendingReplies) + '</span>';
     h += '</div>';
     if (c.detail) h += '<div class="note">' + esc(c.detail) + '</div>';
-    h += pairBox(c, false) + '</div>';
+    if (c.hasOwner && !c.pairedOwner && !c.pairingCode) {
+      h += '<div class="hint">私聊审批未启用，请先验证当前所有者。 <button class="link" data-act="verify-owner" data-id="' +
+        id + '">生成配对码</button></div>';
+    }
+    var test = state.tests.get(c.id);
+    var testing = test && test.busy;
+    h += pairBox(c, false) + checksHtml(test, id) + '</div>';
     h += '<div class="conn-tools">';
-    h += '<button class="ghost" data-act="test" data-id="' + id + '">' + icon('activity') + '测试连接</button>';
+    h += '<button class="ghost" data-act="test" data-id="' + id + '"' + (testing ? ' disabled' : '') + '>' +
+      icon('activity') + (testing ? '正在检查…' : '测试连接') + '</button>';
     h += '<button class="ghost" data-act="edit-toggle" data-id="' + id + '" aria-expanded="' + editing + '">' +
       icon('settings') + (editing ? '收起设置' : '连接设置') + '</button>';
     h += '<button class="ghost" data-act="' + (connected ? 'disconnect' : 'connect') + '" data-id="' + id + '">' +
@@ -711,7 +739,12 @@
     h += '<div class="upgrade-confirm">';
     if (upgrade && !c.localRequest) h += '<div class="delete-confirm" role="alert"><span>将更新默认自动化提示词，保留原 Webhook 和自定义提示词。</span>' +
       '<button data-act="upgrade-cancel" data-id="' + id + '">取消</button><button class="primary" data-act="upgrade-apply" data-id="' + id + '">确认切换</button></div>';
-    h += '</div></div></div>';
+    h += '</div></div>';
+    h += '<details class="credentials"><summary>更新机器人 Secret</summary>' +
+      '<p class="hint">验证时会短暂重连当前机器人，验证通过后保存。原有配置和任务会保留。</p>' +
+      '<input type="password" autocomplete="off" spellcheck="false" aria-label="新 Secret" placeholder="输入新 Secret" id="e-secret-' + id + '">' +
+      '<button data-act="update-secret" data-id="' + id + '">验证并更新</button>' +
+      '<div role="status" class="secret-result" id="secret-result-' + id + '"></div></details></div>';
     h += '<div class="field-section"><h3 class="section-label">' + icon('user') + '谁可以提问</h3><div class="form-grid">';
     h += '<div><label for="e-allow-' + id + '">受邀成员</label>';
     h += '<textarea id="e-allow-' + id + '" placeholder="成员 userid，用逗号或换行分隔">' + esc((c.allowedUsers || []).join('\n')) + '</textarea>';
@@ -729,7 +762,7 @@
     }
     h += '</div><div><label for="e-groups-' + id + '">授权群聊</label>';
     h += '<textarea id="e-groups-' + id + '" placeholder="群 chatid，用逗号或换行分隔">' + esc((c.allowedGroups || []).join('\n')) + '</textarea>';
-    h += '<p class="hint">群成员可 @ 机器人提问。仅凭群权限无法回答追问、停止任务或审批。</p>';
+    h += '<p class="hint">群成员可 @ 机器人提问并回答自己任务的普通追问。群授权不包含停止任务或审批权限。</p>';
     var groups = (c.seenGroups || []).filter(function (g) { return (c.allowedGroups || []).indexOf(g) < 0; });
     if (groups.length) {
       h += '<div class="pick-list hint">最近群聊';
@@ -831,12 +864,49 @@
       req('wecom.conn.disconnect', { id: id }).then(loadState).catch(showErr);
       return;
     }
+    if (act === 'dismiss-test') {
+      state.tests.delete(id);
+      render();
+      return;
+    }
     if (act === 'test') {
-      toast('正在测试…');
-      req('wecom.conn.test', { id: id }).then(function (r) {
-        toast((r && (r.message || r.error)) || '完成');
-        loadState();
-      }).catch(showErr);
+      state.tests.set(id, { busy: true });
+      render();
+      req('wecom.conn.test', { id: id }, 45000).then(function (r) {
+        if (!r || !r.checks) throw new Error((r && (r.error || r.message)) || '无法获取检查结果');
+        state.tests.set(id, { time: new Date().toLocaleTimeString('zh-CN'), checks: r.checks });
+        render();
+        return loadState();
+      }).catch(function (e) {
+        state.tests.delete(id);
+        render();
+        showErr(e);
+      });
+      return;
+    }
+    if (act === 'update-secret') {
+      var input = $('e-secret-' + id);
+      var result = $('secret-result-' + id);
+      var button = input.nextElementSibling;
+      if (!input.value.trim()) { result.textContent = '请输入新 Secret'; input.focus(); return; }
+      button.disabled = input.disabled = true;
+      button.textContent = '验证中…';
+      result.textContent = '';
+      var request = req('wecom.conn.secret', { id: id, secret: input.value.trim() }, 25000);
+      input.value = '';
+      request.then(function (r) {
+        if (!r || !r.ok) throw new Error((r && r.error) || '更新失败');
+        state.tests.delete(id);
+        input.closest('details').open = false;
+        toast('机器人 Secret 已更新');
+        return loadState();
+      }).catch(function (e) {
+        if (result.isConnected) result.textContent = e.message;
+        else showErr(e);
+      }).finally(function () {
+        button.disabled = input.disabled = false;
+        button.textContent = '验证并更新';
+      });
       return;
     }
     if (act === 'delete-apply' && state.confirmDelete === id) {
@@ -1204,7 +1274,7 @@
     }
     if (name === 'wecom.state') {
       return {
-        version: '1.2.0', statusText: '运行中 · 已连接 2 个', online: 2, total: 2, queuedTotal: 0, inflightTotal: 0,
+        version: '1.2.1', statusText: '运行中 · 已连接 2 个', online: 2, total: 2, queuedTotal: 0, inflightTotal: 0,
         callbackPort: 51234, mcpPath: '~/.orca-wecom-connector/mcp-bridge.mjs',
         settings: { requestTimeoutSec: 900, queueConcurrency: 1, autoConnect: true },
         connections: [

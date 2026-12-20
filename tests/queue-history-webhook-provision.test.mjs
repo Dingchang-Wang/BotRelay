@@ -218,3 +218,27 @@ test('queue: per-chat serialization with cross-chat concurrency', () => {
   assert.equal(items.length, 1);
   assert.equal(items[0].request_id, b.item.request_id);
 });
+
+test('receipts count only the chat backlog and respect pending and in-flight slots', () => {
+  const q = new Queue({ concurrency: 2 });
+  const add = (chatKey) => q.enqueue({ chatKey });
+  const a = add('a');
+  assert.equal(add('a').position, 1);
+  const b = add('b');
+  assert.equal(b.position, 0);
+  assert.equal(b.waitForSlot, false);
+  assert.equal(add('c').waitForSlot, true);
+  q.markDispatching(a.item.request_id);
+  assert.deepEqual(q.takeDispatchable(undefined, q.activeChatKeys()), [b.item]);
+  q.markDispatched(b.item.request_id);
+  assert.equal(add('a').position, 2);
+  assert.equal(add('d').waitForSlot, true);
+  q.restore([a.item, b.item], { resume: true });
+  assert.equal(add('c').waitForSlot, true);
+  q.remove(a.item.request_id);
+  q.remove(b.item.request_id);
+  assert.equal(add('a').waitForSlot, false);
+  assert.equal(add('c').position, 1);
+  q.restore([]);
+  assert.equal(add('a').position, 0);
+});

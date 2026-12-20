@@ -2,7 +2,7 @@
 
 在企业微信里发文件、提问题，或在群里 @ 机器人。Orca Bot 会在原会话更新进度、发回结果。你也可以在私聊里回答多选题、审批工具操作。
 
-[图文指南](docs/guide.md) · [更新说明](docs/releases/v1.2.0.md) · [社区收录状态](https://orca.dev/plugins/dingchang-wang/wecomm_orca_bridge) · [Apache-2.0](LICENSE)
+[图文指南](docs/guide.md) · [更新说明](docs/releases/v1.2.1.md) · [社区收录状态](https://orca.dev/plugins/dingchang-wang/wecomm_orca_bridge) · [Apache-2.0](LICENSE)
 
 ## 快速开始
 
@@ -11,7 +11,7 @@
 在 Orca 的 **设置 → 插件 → 添加插件 → 从 Git URL…** 中粘贴以下地址。
 
 ```text
-https://github.com/Dingchang-Wang/wecomm_orca_bridge#v1.2.0
+https://github.com/Dingchang-Wang/wecomm_orca_bridge#v1.2.1
 ```
 
 1. 打开[企业微信面板](docs/images/panel.png)，选择 Orca Bot，点击 **扫码绑定**。已有机器人也可手动填写凭证。
@@ -20,4 +20,4 @@ https://github.com/Dingchang-Wang/wecomm_orca_bridge#v1.2.0
 
 ![私聊卡片示例，勾选周报内容并选择操作的授权范围](docs/images/cards.webp)
 
-新连接默认允许单独邀请的成员审批自己的任务，包括 Orca 提供的长期授权。可在 **连接设置** 中指定审批人。仅获群聊授权的成员只能在群里提问。
+新连接默认允许单独邀请的成员审批自己的任务，包括 Orca 提供的长期授权。可在 **连接设置** 中指定审批人。仅获群聊授权的成员可以在群里提问并回答自己任务的普通追问。

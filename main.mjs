@@ -22,7 +22,7 @@ import { Queue } from './lib/queue.mjs';
 import { WeComConn, CONN_STATUS, statusLabel, GATEWAY_DEFAULT } from './lib/wecom-connection.mjs';
 import { postToBotWebhook, buildDispatchPayload, describeDispatchResult } from './lib/webhook.mjs';
 import { startCallbackServer } from './lib/callback-server.mjs';
-import { writeRuntimeDescriptor, removeRuntimeDescriptor, installMcpBridge, mcpBridgePath, runtimeDir } from './lib/runtime.mjs';
+import { readRuntimeDescriptor, writeRuntimeDescriptor, removeRuntimeDescriptor, installMcpBridge, mcpBridgePath, runtimeDir } from './lib/runtime.mjs';
 import { requestQrCode, pollQrCode, QR_TTL_MS, QR_POLL_INTERVAL_MS } from './lib/qr.mjs';
 import { appendRound, buildHistory, normalizeRounds, LEGACY_HISTORY } from './lib/history.mjs';
 import { qrToSvg } from './lib/qrcode.mjs';
@@ -31,7 +31,7 @@ import {
   splitList, splitText, clampInt, clockText, WECOM_STREAM_MAX_BYTES,
 } from './lib/util.mjs';
 import {
-  provisionConnection, makeSteps, snapshotSteps, MCP_TOOL_NAME,
+  provisionConnection, makeSteps, snapshotSteps, MCP_TOOL_NAME, matchesMcpTool,
   upgradeRequestMode,
 } from './lib/provision.mjs';
 import * as cliApiDefault from './lib/orca-cli.mjs';
@@ -43,7 +43,7 @@ import {
 import { promptStep, promptCommand, stepChoice } from './lib/prompt-session.mjs';
 import { fitsAskCard, buildAskCard, buildVoteCard, cardChoices, numberedChoices, buildResultCard, buildStopCard, newTaskId } from './lib/cards.mjs';
 
-export const PLUGIN_VERSION = '1.2.0';
+export const PLUGIN_VERSION = '1.2.1';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -166,8 +166,9 @@ export function msgTypeOf(body) {
   return typeof t === 'string' && t ? t : 'unknown';
 }
 
-export function receiptText(headCount) {
-  return headCount > 0 ? `已收到，正在排队（前面还有 ${headCount} 条）…` : '已收到，正在处理…';
+export function receiptText(headCount, waitForSlot = false) {
+  if (headCount > 0) return `已收到，正在排队（本会话前面还有 ${headCount} 条）…`;
+  return waitForSlot ? '已收到，其他会话正在处理，请稍候…' : '已收到，正在处理…';
 }
 
 export function senderOf(body) {
@@ -629,50 +630,109 @@ export class Bridge {
   async connect(connectionId) {
     const rt = this.conns.get(connectionId);
     if (!rt) throw new Error(`连接不存在：${connectionId}`);
+    if (rt.rotating || rt.removing) return { ok: false, error: '连接正在更新，请稍后重试。' };
     if (rt.queueUnavailable) return { ok: false, error: rt.meta.detail };
     if (!rt.secret) {
       const secret = await this.orca.secrets.get(K.SECRET_PREFIX + connectionId).catch(() => null);
       rt.secret = secret || null;
     }
     if (!rt.secret) {
-      this.log.error(`[${rt.meta.name}] 无法连接：缺少 Secret（密钥库不可用或已被删除），请重新绑定。`);
+      this.log.error(`[${rt.meta.name}] 无法连接：缺少 Secret，请在连接设置中更新。`);
       return { ok: false, error: '缺少 Secret' };
     }
     if (!rt.webhookUrl) rt.webhookUrl = await this.#readWebhook(connectionId);
 
-    if (!rt.conn) {
-      rt.conn = new WeComConn({
-        connectionId: rt.meta.id,
-        botId: rt.meta.botId,
-        secret: rt.secret,
-        label: rt.meta.name,
-        gateway: this.settings.gatewayUrl || GATEWAY_DEFAULT,
-        onCallback: (kind, body, headers) => this.onCallback(rt, kind, body, headers),
-        onApiError: (info) => this.#recordApiError(rt, info),
-        onStatus: (status, detail) => {
-          this.#broadcastStatus();
-          if (status === CONN_STATUS.AUTH_FAILED) {
-            this.notify(`[${rt.meta.name}] 企业微信认证失败`, detail || '请检查 BotID 与 Secret，或重新扫码绑定');
-          }
-          if (status === CONN_STATUS.ONLINE) {
-            this.drain(rt).catch(() => {});
-            this.#resumeDeliveries(rt, true);
-          }
-        },
-        log: this.log,
-        now: this.now,
-        ...(this.SocketImpl ? { SocketImpl: this.SocketImpl } : {}),
-      });
-    } else {
-      rt.conn.update({ botId: rt.meta.botId, secret: rt.secret, label: rt.meta.name });
-    }
+    if (rt.rotating || rt.removing || this.stopped) return { ok: false, error: '连接正在更新或关闭。' };
+    if (!rt.conn) rt.conn = this.#newConnection(rt, rt.secret);
+    else rt.conn.update({ botId: rt.meta.botId, secret: rt.secret, label: rt.meta.name });
     rt.conn.start();
     return { ok: true };
+  }
+
+  #newConnection(rt, secret) {
+    return new WeComConn({
+      connectionId: rt.meta.id,
+      botId: rt.meta.botId,
+      secret,
+      label: rt.meta.name,
+      gateway: this.settings.gatewayUrl || GATEWAY_DEFAULT,
+      onCallback: (kind, body, headers) => this.onCallback(rt, kind, body, headers),
+      onApiError: (info) => { if (!rt.rotating) this.#recordApiError(rt, info); },
+      onStatus: (status, detail) => {
+        if (rt.rotating) {
+          // Failed subscriptions emit OFFLINE immediately before AUTH_FAILED.
+          if (this.stopped || (status !== CONN_STATUS.CONNECTING && status !== CONN_STATUS.OFFLINE)) rt.rotating(status);
+          return;
+        }
+        this.#broadcastStatus();
+        if (status === CONN_STATUS.AUTH_FAILED) {
+          this.notify(`[${rt.meta.name}] 企业微信认证失败`, detail || '请在连接设置中更新 Secret');
+        }
+        if (status === CONN_STATUS.ONLINE) {
+          this.drain(rt).catch(() => {});
+          this.#resumeDeliveries(rt, true);
+        }
+      },
+      log: this.log,
+      now: this.now,
+      ...(this.SocketImpl ? { SocketImpl: this.SocketImpl } : {}),
+    });
+  }
+
+  async updateSecret({ id, secret } = {}) {
+    const rt = this.conns.get(id);
+    if (!rt || rt.removing || this.stopped) return { ok: false, error: '连接不可用' };
+    if (rt.rotating || rt.savingAccess) return { ok: false, error: '连接正在更新，请稍后重试。' };
+    if (rt.queueUnavailable) return { ok: false, error: rt.meta.detail };
+    secret = typeof secret === 'string' ? secret.trim() : '';
+    if (!secret) return { ok: false, error: '请填写新的 Secret' };
+
+    // WeCom allows one subscription per BotID. Promote the authenticated socket
+    // directly and keep the previous credentials until the keychain accepts it.
+    const previous = rt.conn;
+    const reconnect = previous && !previous.stopped;
+    const candidate = this.#newConnection(rt, secret);
+    const authenticated = new Promise((resolve) => { rt.rotating = resolve; });
+    const timer = this.timers.setTimeout(() => rt.rotating?.('timeout'), 12000);
+    let saved = false;
+    try {
+      if (reconnect) previous.stop();
+      rt.conn = candidate;
+      candidate.start();
+      this.#broadcastStatus();
+      const status = await authenticated;
+      if (!candidate.online || status !== CONN_STATUS.ONLINE || this.stopped) {
+        return { ok: false, error: status === CONN_STATUS.AUTH_FAILED ?
+          '新 Secret 验证失败，请检查是否属于当前 BotID。' : '未能连接企业微信，已保留原 Secret。' };
+      }
+      const result = await this.orca.secrets.set(K.SECRET_PREFIX + id, secret);
+      if (result === false || result?.ok === false) throw new Error('storage unavailable');
+      rt.secret = secret;
+      this.#secretCache.set(id, secret);
+      rt.meta.hasSecret = true;
+      saved = true;
+      return { ok: true };
+    } catch {
+      return { ok: false, error: '更新失败，请检查密钥库和网络连接。' };
+    } finally {
+      this.timers.clearTimeout(timer);
+      rt.rotating = null;
+      if (!saved || !previous || this.stopped) {
+        candidate.stop();
+        rt.conn = this.stopped ? null : previous;
+        if (reconnect && !this.stopped) previous.start();
+      } else if (candidate.online) {
+        this.drain(rt).catch(() => {});
+        this.#resumeDeliveries(rt, true);
+      }
+      this.#broadcastStatus();
+    }
   }
 
   disconnect(connectionId) {
     const rt = this.conns.get(connectionId);
     if (!rt) return { ok: false, error: '连接不存在' };
+    if (rt.rotating) return { ok: false, error: '正在更新 Secret，请稍后重试。' };
     rt.conn?.stop();
     rt.conn = null;
     this.#broadcastStatus();
@@ -797,21 +857,21 @@ export class Bridge {
     };
     const isAttachment = item?.attachments?.some((a) => a.path && norm(path.resolve(a.path)) === norm(abs));
     const root = isAttachment ? this.attachmentsRoot : this.#outboxFor(item);
-    const error = '仅允许发送本次请求的附件或 outbox 目录内的文件';
-    if (!inside(root, abs)) return { error };
+    const denied = { denied: true, error: '仅允许发送本次请求的附件或 outbox 目录内的文件' };
+    if (!inside(root, abs)) return denied;
     // Legacy automations can still use a shared outbox, but never enter another
     // request's private directory, including through an old path on Windows.
     if (!isAttachment && !item.localRequest &&
-        /^req_[a-f0-9-]{36}$/i.test(path.relative(root, abs).split(path.sep)[0])) return { error };
+        /^req_[a-f0-9-]{36}$/i.test(path.relative(root, abs).split(path.sep)[0])) return denied;
     try {
       const [real, base] = await Promise.all([fs.realpath(abs), fs.realpath(root)]);
-      if (!inside(base, real) || norm(real) !== norm(path.join(base, path.relative(root, abs)))) return { error };
+      if (!inside(base, real) || norm(real) !== norm(path.join(base, path.relative(root, abs)))) return denied;
       if (!isAttachment && item.localRequest) {
         const outbox = await fs.realpath(this.outboxRoot);
-        if (norm(base) !== norm(path.join(outbox, item.request_id))) return { error };
+        if (norm(base) !== norm(path.join(outbox, item.request_id))) return denied;
       }
       const stat = await fs.stat(real);
-      if (!stat.isFile() || stat.nlink > 1) return { error: '只允许发送普通文件' };
+      if (!stat.isFile() || stat.nlink > 1) return { denied: true, error: '只允许发送普通文件' };
       if (stat.size > MAX_OUTBOUND_FILE_BYTES) return { error: '文件超过 20MB 上限' };
       if (stat.size === 0) return { error: '文件为空' };
       return { path: abs, real, size: stat.size, mtime: stat.mtimeMs };
@@ -828,7 +888,9 @@ export class Bridge {
       return { ok: false, error: '待发送的文件已变更', permanent: true };
     }
     let buffer;
-    try { buffer = await fs.readFile(realPath); } catch { return { ok: false, error: '读取文件失败' }; }
+    try { buffer = await fs.readFile(realPath); } catch (err) {
+      return { ok: false, error: '读取文件失败', permanent: ['ENOENT', 'EISDIR', 'EACCES'].includes(err.code) };
+    }
     this.activeOutboundPaths.add(realPath);
     try {
       return await this.#sendFileBuffer(rt, item.chat_key, buffer, nameHint || path.basename(realPath), item);
@@ -1167,10 +1229,7 @@ export class Bridge {
         this.#respondPlain(rt, reqId, title + '\n' + detail));
     }
 
-    if (pendingAsk) {
-      if (!isAllowedSender(rt.meta, sender.id)) {
-        return this.#notice(rt, reqId, 'act:' + key, '只有所有者或单独邀请的成员可以回答当前问题。');
-      }
+    if (pendingAsk && this.#canAnswerAsk(rt, pendingAsk, sender.id)) {
       const reply = replyText.trim();
       if (!reply && !incoming.length) return this.#respondPlain(rt, reqId, '请回复当前问题的答案或附件。');
       const parsed = !reply ? { answer: '已随回答附上文件。' } :
@@ -1179,7 +1238,7 @@ export class Bridge {
       if (incoming.length) {
         const item = rt.queue.byRequestId(pendingAsk.request_id);
         const files = await this.#replyAttachments(rt, item, incoming, reqId,
-          () => rt.pendingAsks.get(chatKey) === pendingAsk && isAllowedSender(rt.meta, sender.id));
+          () => this.#canAnswerAsk(rt, pendingAsk, sender.id));
         if (!files) return;
         parsed.attachments = files;
       }
@@ -1232,7 +1291,7 @@ export class Bridge {
       return finishEarly('消息内容为空，请发送要处理的问题。');
     }
 
-    const { item, position } = rt.queue.enqueue({
+    const { item, position, waitForSlot } = rt.queue.enqueue({
       text: text.trim() || (rt.meta.localRequest ? '请查看这条消息中的附件。' : `[${incomingKind} messages]`),
       chatKey,
       chatType: chatTypeOf(chatKey),
@@ -1251,6 +1310,7 @@ export class Bridge {
 
     // 立即派发，不等流式回执的 ACK（回执与派发并行，缩短首字节延迟）
     if (reqId) {
+      const receipt = receiptText(position, waitForSlot);
       const stopTaskId = newTaskId('stop');
       const stream = { reqId, streamId, supported: null, startedAt, ack: null, stopTaskId };
       item.stream = stream;
@@ -1258,17 +1318,17 @@ export class Bridge {
       if (rt.stopCards.size > 200) rt.stopCards.delete(rt.stopCards.keys().next().value);
       const stopCard = buildStopCard({ taskId: stopTaskId, name: rt.meta.orcaBotName || rt.meta.name });
       stream.ack = (async () => {
-        let ack = await rt.conn?.respondStreamWithCard(reqId, streamId, receiptText(position), false, stopCard);
+        let ack = await rt.conn?.respondStreamWithCard(reqId, streamId, receipt, false, stopCard);
         const cardDelivered = Boolean(ack?.ok);
         const current = () => !this.stopped && !rt.removing && rt.queue.byRequestId(item.request_id) === item && !item.delivery;
         if (!ack?.ok && current()) {
-          ack = await rt.conn?.respondStream(reqId, streamId, receiptText(position), false);
+          ack = await rt.conn?.respondStream(reqId, streamId, receipt, false);
         }
         if (ack?.ok) {
           stream.supported = true;
         } else {
           stream.supported = false;
-          if (current()) await this.#respondPlain(rt, reqId, receiptText(position));
+          if (current()) await this.#respondPlain(rt, reqId, receipt);
         }
         if (!cardDelivered && rt.conn?.online && current()) {
           // 旧网关不支持 stream_with_template_card：单独发 Stop 卡片
@@ -1319,8 +1379,8 @@ export class Bridge {
     const prompt = rt.promptCards.get(taskId);
     const chatKey = entry?.chatKey ?? stop?.chatKey ?? prompt?.chatKey;
     if (!chatKey) return update('已失效', '该操作已过期');
-    if (rt.savingAccess || !isAllowedSender(rt.meta, sender.id)) {
-      return update('无权限', '只有所有者或单独邀请的成员可以操作');
+    if (rt.savingAccess || (entry ? !this.#canAnswerAsk(rt, entry.ask, sender.id) : !isAllowedSender(rt.meta, sender.id))) {
+      return update('无权限', entry ? '只有本次提问的发起人可以回答' : '只有所有者或单独邀请的成员可以操作');
     }
     // Some gateways omit place fields on card events. Never accept a conflicting place.
     if ((chatTypeOf(chatKey) === 'single' && chatIdOf(chatKey) !== sender.id) ||
@@ -1947,14 +2007,22 @@ export class Bridge {
     if (item.delivery || !this.#claimSettlement(rt, requestId)) return { ok: true, extra: { duplicate: true, pending: true } };
     try {
       const files = [];
-      for (const p of result.files) {
+      let skipped, denied;
+      for (const [i, p] of result.files.entries()) {
         const file = await this.#resolveAllowedOutboundPath(p, item);
-        if (file.error) return { ok: false, status: 400, error: file.error };
-        files.push(file);
+        if (file.error) {
+          if (file.denied) denied = file.error;
+          (skipped ??= []).push(`附件 ${i + 1}（${file.denied ? '不在允许范围内' : file.error}）`);
+        } else {
+          file.index = i + 1;
+          files.push(file);
+        }
       }
+      // Keep invalid path requests retryable without exposing their paths in chat.
+      if (denied && !files.length) return { ok: false, status: 400, error: denied };
       if (rt.removing || rt.queue.byRequestId(requestId) !== item) return { ...UNKNOWN_REQUEST };
       item.delivery = {
-        kind: result.kind, raw: result.raw, files, nextFile: 0, segment: 0,
+        kind: result.kind, raw: result.raw, files, skipped, nextFile: 0, segment: 0,
         created: this.now(), attempts: 0, retryAt: 0,
       };
       item.state = 'dispatched';
@@ -1995,7 +2063,7 @@ export class Bridge {
         const sent = await this.#sendFileToChat(rt, item, file.path, undefined, file);
         if (!active()) return { ok: true, extra: { closed: true } };
         if (sent.permanent) {
-          d.missing = (d.missing ?? 0) + 1;
+          (d.skipped ??= []).push(`附件 ${file.index ?? d.nextFile + 1}（已失效或变更）`);
         } else if (!sent.ok) throw new Error('附件发送失败');
         d.nextFile++;
         await rt.queue.save();
@@ -2011,6 +2079,10 @@ export class Bridge {
           await rt.queue.save();
         }
         if (d.longSent) text = `${Array.from(text).slice(0, 1200).join('')}\n\n…（完整答复较长，已作为 reply.md 附件发送）`;
+      }
+      if (d.skipped?.length) {
+        const extra = d.skipped.length > 8 ? `等 ${d.skipped.length} 个附件` : '';
+        text += `\n\n以下附件未发送，请在 Orca 查看。\n${d.skipped.slice(0, 8).join('、')}${extra}`;
       }
       if (d.missing) text += `\n\n有 ${d.missing} 个文件已失效或变更，请在 Orca 查看。`;
       if (!active()) return { ok: true, extra: { closed: true } };
@@ -2050,6 +2122,12 @@ export class Bridge {
     if (!res.ok) return { ok: false, status: 502, error: `发送文件失败：${redact(res.error || '未知原因')}` };
     this.log.info(`[${rt.meta.name}] 已发送文件（${res.type}）`);
     return { ok: true, extra: { type: res.type, name: res.name } };
+  }
+
+  #canAnswerAsk(rt, ask, senderId) {
+    const item = rt.queue.byRequestId(ask.request_id);
+    return item && item.sender_id === senderId && !item.delivery && !rt.settling.has(ask.request_id) &&
+      rt.pendingAsks.get(item.chat_key) === ask && canAsk(rt.meta, senderId, item.chat_key);
   }
 
   async onAsk({ request_id, question, options, ask_id, multi_select }) {
@@ -2566,7 +2644,7 @@ export class Bridge {
   async updateConnection(input = {}) {
     const rt = this.conns.get(input.id);
     if (!rt) return { ok: false, error: '连接不存在' };
-    if (rt.savingAccess) return { ok: false, error: '正在保存连接设置，请稍后重试。' };
+    if (rt.rotating || rt.savingAccess) return { ok: false, error: '正在保存连接设置，请稍后重试。' };
     if (input.upgradeRequestMode === true) {
       if (rt.meta.localRequest) return { ok: true, id: rt.meta.id };
       if (!this.mcpReady || !this.callback) return { ok: false, error: '本机 MCP 回调服务尚未就绪。' };
@@ -2653,6 +2731,7 @@ export class Bridge {
   async removeConnection(id) {
     const rt = this.conns.get(id);
     if (!rt) return { ok: false, error: '连接不存在' };
+    if (rt.rotating) return { ok: false, error: '正在更新 Secret，请稍后重试。' };
     rt.removing = true;
     for (const ctrl of rt.dispatches.values()) ctrl.abort();
     for (const update of rt.updates.values()) this.timers.clearTimeout(update.timer);
@@ -2707,10 +2786,36 @@ export class Bridge {
 
   async testConnection(id) {
     const rt = this.conns.get(id);
-    if (!rt) return { ok: false, error: '连接不存在' };
-    if (!rt.webhookUrl) return { ok: false, error: '该连接还没有 Webhook URL' };
+    if (!rt || rt.removing) return { ok: false, error: '连接不存在' };
+    if (rt.testing) return rt.testing;
+    rt.testing = this.#runConnectionTest(rt).finally(() => { rt.testing = null; });
+    return rt.testing;
+  }
+
+  async #checkMcp(rt, request_id) {
+    if (!this.mcpReady || !this.callback) return '本机回调服务未就绪';
+    const { url, token } = this.callback;
+    const [descriptor, tools, script] = await Promise.all([
+      readRuntimeDescriptor(),
+      this.cliApi.listBotTools(this.cliPath, rt.meta.orcaBotId),
+      fs.stat(this.mcpPath),
+    ]);
+    if (descriptor?.callbackUrl !== url || descriptor.token !== token) return '回调配置已失效，请重启插件';
+    if (!script.isFile() || !script.size) return '本机 MCP 脚本不可用';
+    if (!tools.own?.some((tool) => matchesMcpTool(tool, this.mcpPath))) return '请检查 Bot 的 wecom-connector 工具配置';
+    // Use only the running loopback listener, never a URL read from disk.
+    const response = await fetch(url + '/callback/request', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3000),
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ request_id }),
+    });
+    const data = await response.json();
+    return response.ok && data.ok && data.test && data.closed ? '' : '本机回调验证失败';
+  }
+
+  async #runConnectionTest(rt) {
     const payload = {
-      request_id: `req_test_${this.now().toString(36)}`,
+      request_id: newTaskId('req_test'),
       connection_id: rt.meta.id,
       bot_label: rt.meta.orcaBotName || rt.meta.name,
       chat_key: 'single:__test__',
@@ -2723,10 +2828,34 @@ export class Bridge {
       history: [],
     };
     this.#rememberTombstone(payload.request_id, TEST_TOMBSTONE_TTL_MS);
-    const result = await postToBotWebhook(rt.webhookUrl, rt.meta.localRequest ? { request_id: payload.request_id } : payload, { fetchImpl: this.fetchImpl });
-    const message = describeDispatchResult(result, rt.webhookUrl);
-    this.log[result.ok ? 'info' : 'warn'](`[${rt.meta.name}] 测试：${message}`);
-    return { ok: result.ok, message, error: result.ok ? '' : message };
+    const online = () => !rt.removing && !this.stopped && !rt.rotating && !!rt.conn?.online;
+    const wasOnline = online();
+    const [botError, mcpError] = await Promise.all([
+      this.#listBotsCached(true).then((bots) => {
+        const bot = bots.find((b) => b.id === rt.meta.orcaBotId);
+        return !bot ? '找不到关联的 Bot' : bot.paused ? '已暂停，请在 Orca 恢复' : '';
+      }).catch(() => '无法读取 Bot 状态'),
+      this.#checkMcp(rt, payload.request_id).catch(() => '无法验证工具或本机回调'),
+    ]);
+    let webhook = { label: 'Webhook', ok: null, detail: '其他检查未通过，未投递测试消息' };
+    if (!rt.webhookUrl) webhook = { label: 'Webhook', ok: false, detail: '未配置' };
+    else if (wasOnline && online() && !botError && !mcpError) {
+      const result = await postToBotWebhook(rt.webhookUrl, rt.meta.localRequest ? { request_id: payload.request_id } : payload,
+        { fetchImpl: this.fetchImpl, retryDelays: [0], timeoutMs: 5000 });
+      webhook = { label: 'Webhook', ok: result.ok, detail: result.ok ? '已接受测试消息' :
+        result.status ? `投递失败（HTTP ${result.status}）` : '投递失败，请检查网络或自动化' };
+    }
+    const connected = wasOnline && online();
+    const checks = [
+      { label: '企业微信', ok: connected, detail: connected ? '长连接在线' : '未连接，请先连接机器人' },
+      { label: 'Orca Bot', ok: !botError, detail: botError || '可用' },
+      { label: 'MCP', ok: !mcpError, detail: mcpError || '工具已注册，本机回调正常' },
+      webhook,
+    ];
+    const ok = checks.every((c) => c.ok);
+    const message = ok ? '连接检查通过' : checks.filter((c) => c.ok === false).map((c) => c.label + ' ' + c.detail).join('，');
+    this.log[ok ? 'info' : 'warn'](`[${rt.meta.name}] 测试：${message}`);
+    return { ok, checks, message, error: ok ? '' : message };
   }
 
   async setAutoConnect(value) {
@@ -2943,6 +3072,8 @@ export class Bridge {
         return { ok: true };
       case 'wecom.bind.manual':
         return jsonSafe(await this.bindManual(input ?? {}));
+      case 'wecom.conn.secret':
+        return jsonSafe(await this.updateSecret(input ?? {}));
       case 'wecom.conn.update':
         return jsonSafe(await this.updateConnection(input ?? {}));
       case 'wecom.conn.remove':
@@ -2996,6 +3127,7 @@ export default async function activate(orca) {
     'wecom.qr.poll',
     'wecom.qr.cancel',
     'wecom.bind.manual',
+    'wecom.conn.secret',
     'wecom.conn.update',
     'wecom.conn.remove',
     'wecom.conn.connect',

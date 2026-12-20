@@ -494,7 +494,7 @@ test('unbound connections admit only private pairing, reject wrong bots and neve
   assert.equal(rt.meta.ownerUserId, 'u1');
 });
 
-test('group grants allow questions only and card controls are bound to a registered task and chat', async (t) => {
+test('group grants allow replies to the sender’s own question and leave stop and DM rights unchanged', async (t) => {
   const ctx = await setup();
   t.after(ctx.cleanup);
   const { bridge, rt, fetchCalls, sock } = ctx;
@@ -512,9 +512,11 @@ test('group grants allow questions only and card controls are bound to a registe
   assert.ok(rt.queue.byRequestId(request_id));
   const ask = bridge.onAsk({ request_id, question: '选项', options: ['继续', '不继续'] });
   await waitFor(() => rt.pendingAsks.size === 1);
-  await receive(ctx, 'no-permission', '@Bot 1', 'new', place);
+  const askTask = [...rt.asksByTask.keys()][0];
+  await click(ctx, askTask, 'opt_0', 'u1', place);
+  assert.deepEqual(sock.sent.at(-1).body.userids, ['u1']);
   assert.equal(rt.pendingAsks.size, 1);
-  await receive(ctx, 'granted', '@Bot 2', 'u1', place);
+  await receive(ctx, 'granted', '@Bot 2', 'new', { ...place, quote: { msgtype: 'text', text: { content: '选项' } } });
   assert.equal((await ask).extra.answer, '不继续');
   await bridge.onComplete({ request_id, answer: 'ok' });
   await receive(ctx, 'not-dm', 'again', 'new');
@@ -1045,10 +1047,10 @@ async function promptFixture(t, promptBody, { sender = 'u1', place, members = []
   return { ...ctx, item, requestId, run, calls, poll, step };
 }
 
-async function vote(ctx, taskId, ids, userid = 'u1', key = 'choices') {
+async function vote(ctx, taskId, ids, userid = 'u1', key = 'choices', place = {}) {
   const req_id = crypto.randomUUID();
   return ctx.bridge.onCallback(ctx.rt, 'event', {
-    from: { userid }, chattype: 'single', msgid: req_id,
+    from: { userid }, chattype: 'single', ...place, msgid: req_id,
     event: { eventtype: 'template_card_event', template_card_event: {
       task_id: taskId, event_key: 'submit',
       ...(ids && { selected_items: [{ question_key: key, option_ids: ids }] }),
@@ -1312,4 +1314,259 @@ test('a disabled approval connection sends a reminder and no details, and keeps 
   const { taskId } = ctx.step();
   await click(ctx, taskId, 'opt_0');
   assert.equal(ctx.calls[0].p.optionId, 'ok');
+});
+
+test('group follow-ups keep other senders’ messages separate and recheck access on card clicks', async (t) => {
+  const ctx = await setup({ localRequest: true });
+  t.after(ctx.cleanup);
+  const { bridge, rt, fetchCalls } = ctx;
+  const id = rt.meta.id, place = { chattype: 'group', chatid: 'team' };
+  await bridge.updateConnection({ id, allowedGroups: 'team', allowedUsers: ['u3'] });
+  await receive(ctx, 'asker', '@Bot test', 'u2', place);
+  await waitFor(() => fetchCalls.length === 1);
+  const { request_id } = fetchCalls[0].body;
+  const ask = bridge.onAsk({ request_id, question: '选项', options: ['a', 'b'] });
+  const task = [...rt.asksByTask.keys()][0];
+  await receive(ctx, 'other', '@Bot other question', 'u3', place);
+  assert.equal(rt.queue.items[1]?.sender_id, 'u3');
+  await click(ctx, task, 'opt_0', 'u3', place);
+  await click(ctx, task, 'opt_0', 'u2', { ...place, chatid: 'elsewhere', msgid: 'other-place' });
+  await bridge.updateConnection({ id, allowedGroups: [] });
+  await click(ctx, task, 'opt_0', 'u2', { ...place, msgid: 'revoked' });
+  assert.equal(rt.pendingAsks.size, 1);
+  await bridge.updateConnection({ id, allowedGroups: ['team'] });
+  await click(ctx, task, 'opt_1', 'u2', place);
+  assert.equal((await ask).extra.answer, 'b');
+  const multi = bridge.onAsk({ request_id, question: '选多个', options: ['a', 'b'], multi_select: true });
+  await vote(ctx, [...rt.asksByTask.keys()][0], ['opt_0', 'opt_1'], 'u2', 'choices', place);
+  assert.deepEqual((await multi).extra.answers, ['a', 'b']);
+  await bridge.onComplete({ request_id, answer: 'done' });
+  await waitFor(() => fetchCalls.length === 2);
+  assert.equal(fetchCalls[1].body.request_id, rt.queue.items[0].request_id);
+});
+
+test('partial delivery persists skipped file numbers, sends valid files once and never reveals blocked paths', async (t) => {
+  const ctx = await setup();
+  t.after(ctx.cleanup);
+  const { bridge, rt, orca, tmp } = ctx;
+  await receive(ctx, 'files');
+  await waitFor(() => rt.queue.items[0]?.state === 'dispatched');
+  const { request_id } = rt.queue.items[0];
+  const root = bridge.outboxRoot;
+  await fs.mkdir(root, { recursive: true });
+  const files = ['a.txt','empty.txt','b.txt','missing.txt','changed.txt'].map((f) => path.join(root, f));
+  await Promise.all(files.slice(0, 3).map((file, i) => fs.writeFile(file, i === 1 ? '' : 'file')));
+  await fs.writeFile(files[4], 'version 1');
+  files.push(path.join(tmp, 'private-name.txt'));
+  bridge.disconnect(rt.meta.id);
+  const result = await bridge.onComplete({ request_id, answer: '完整正文', files });
+  assert.ok(result.extra.queued);
+  const saved = orca._storage.get(K.QUEUE_PREFIX + rt.meta.id)[0].delivery;
+  assert.equal(saved.skipped.length, 3);
+  assert.doesNotMatch(JSON.stringify(saved), /private-name/);
+  await fs.writeFile(files[4], 'changed version 2');
+  await bridge.connect(rt.meta.id);
+  await waitFor(() => !rt.queue.items.length);
+  const frames = FakeSocket.instances.at(-1).sent;
+  assert.equal(frames.filter((f) => f.cmd === 'aibot_upload_media_init').length, 2);
+  const txt = JSON.stringify(frames);
+  assert.match(txt, /完整正文/);
+  for (const i of [2, 4, 5, 6]) assert.ok(txt.includes('附件 ' + i + '（'));
+  assert.doesNotMatch(txt, /private-name/);
+});
+
+test('manual check requires an active socket, available Bot, local MCP and accepted webhook', async (t) => {
+  const ctx = await setup({ localRequest: true });
+  t.after(ctx.cleanup);
+  const { bridge, rt, fetchCalls } = ctx;
+  const id = rt.meta.id;
+  const check = () => bridge.handle('wecom.conn.test', { id });
+  const flags = (r) => r.checks.map((c) => c.ok);
+  const tool = { name: 'wecom-connector', detail: 'node ' + bridge.mcpPath };
+  bridge.cliApi.listBotTools = async () => ({ own: [tool] });
+  const [r, second] = await Promise.all([check(), check()]);
+  assert.deepEqual(flags(r), [true, true, true, true]);
+  assert.deepEqual(second, r);
+  assert.equal(fetchCalls.length, 1);
+  assert.deepEqual(Object.keys(fetchCalls[0].body), ['request_id']);
+  assert.ok((await bridge.onReadRequest(fetchCalls[0].body)).extra.test);
+  bridge.disconnect(id);
+  const offline = await check();
+  assert.equal(offline.ok, false);
+  assert.deepEqual(flags(offline), [false, true, true, null]);
+  await bridge.connect(id);
+  await waitFor(() => rt.conn.online);
+  tool.remote = true;
+  assert.deepEqual(flags(await check()), [true, true, false, null]);
+  tool.remote = false;
+  const token = bridge.callback.token;
+  bridge.callback.token = 'stale';
+  assert.deepEqual(flags(await check()), [true, true, false, null]);
+  bridge.callback.token = token;
+  bridge.cliApi.listBots = async () => [{ id: 'b1', paused: true }];
+  assert.deepEqual(flags(await check()), [true, false, true, null]);
+  bridge.cliApi.listBots = async () => [];
+  assert.match((await check()).error, /找不到/);
+  assert.equal(fetchCalls.length, 1);
+  bridge.cliApi.listBots = async () => [{ id: 'b1' }];
+  let attempts = 0;
+  bridge.fetchImpl = async () => { attempts++; return { status: 503, text: async () => rt.webhookUrl }; };
+  const failed = await check();
+  assert.equal(attempts, 1);
+  assert.deepEqual(flags(failed), [true, true, true, false]);
+  assert.equal(JSON.stringify(failed).includes(rt.webhookUrl), false);
+  bridge.fetchImpl = async () => { bridge.disconnect(id); return { status: 200 }; };
+  assert.deepEqual(flags(await check()), [false, true, true, true]);
+});
+
+test('updating a Secret validates before saving, rolls back on failure and preserves local configuration and tasks', async (t) => {
+  const ctx = await setup({ localRequest: true });
+  t.after(ctx.cleanup);
+  const { bridge, rt, orca, fetchCalls } = ctx;
+  const id = rt.meta.id;
+  const key = K.SECRET_PREFIX + id;
+  const rotate = (secret) => bridge.handle('wecom.conn.secret', { id, secret });
+  await bridge.updateConnection({ id, allowedUsers: ['u2'], allowedGroups: ['g1'] });
+  await receive(ctx, 'active');
+  await waitFor(() => rt.queue.items[0]?.state === 'dispatched');
+  const item = rt.queue.items[0];
+  const meta = structuredClone(rt.meta);
+  bridge.SocketImpl = class extends FakeSocket {
+    send(data) {
+      const f = JSON.parse(data);
+      if (f.cmd === 'aibot_subscribe' && f.body.secret === 'bad-candidate') {
+        queueMicrotask(() => this.push({ headers: f.headers, errcode: 401, errmsg: f.body.secret }));
+        return true;
+      }
+      return super.send(data);
+    }
+  };
+  assert.equal((await rotate('  ')).ok, false);
+  const invalid = rotate('bad-candidate');
+  assert.equal((await rotate('competing')).ok, false);
+  assert.equal(bridge.disconnect(id).ok, false);
+  assert.equal((await bridge.removeConnection(id)).ok, false);
+  assert.match((await invalid).error, /验证失败/);
+  await waitFor(() => rt.conn?.online);
+  assert.equal(rt.conn.secret, 'sec-feat');
+  assert.equal(orca._secrets.get(key), 'sec-feat');
+  const save = orca.secrets.set;
+  orca.secrets.set = async () => { throw Error('no storage'); };
+  assert.equal((await rotate('unsaved-candidate')).ok, false);
+  await waitFor(() => rt.conn?.online);
+  assert.equal(rt.conn.secret, 'sec-feat');
+  assert.equal(orca._secrets.get(key), 'sec-feat');
+  orca.secrets.set = save;
+  const result = await rotate(' updated-candidate ');
+  assert.equal(result.ok, true);
+  assert.equal(rt.conn.online, true);
+  assert.equal(rt.conn.secret, 'updated-candidate');
+  assert.equal(orca._secrets.get(key), 'updated-candidate');
+  assert.deepEqual(rt.meta, meta);
+  assert.equal(rt.queue.items[0], item);
+  assert.equal(fetchCalls.length, 1);
+  assert.doesNotMatch(JSON.stringify([result, bridge.diagnostics(), await bridge.snapshot(),
+    bridge.log.recent(50), [...orca._storage.values()]]), /-candidate/);
+  bridge.disconnect(id);
+  assert.equal((await rotate('offline-candidate')).ok, true);
+  assert.equal(rt.conn, null);
+  await bridge.connect(id);
+  await waitFor(() => rt.conn.online);
+  assert.equal(rt.conn.secret, 'offline-candidate');
+  assert.equal((await bridge.onComplete({ request_id: item.request_id, answer: 'ok' })).ok, true);
+});
+
+test('receipt text follows actual dispatch slots across simultaneous chats', async (t) => {
+  const ctx = await setup();
+  t.after(ctx.cleanup);
+  const { bridge, rt, sock, fetchCalls } = ctx;
+  await bridge.updateConnection({ id: rt.meta.id, allowedUsers: ['u2', 'u3', 'u4'] });
+  const send = async (id, user) => {
+    await receive(ctx, id, '新任务', user);
+    return sock.sent.find((f) => f.headers?.req_id === 'cb-' + id && f.body?.stream)?.body.stream.content;
+  };
+  assert.equal(await send('one', 'u1'), '已收到，正在处理…');
+  assert.match(await send('again', 'u1'), /本会话前面还有 1 条/);
+  assert.equal(await send('two', 'u2'), '已收到，正在处理…');
+  assert.equal(await send('three', 'u3'), '已收到，正在处理…');
+  assert.match(await send('four', 'u4'), /其他会话/);
+  await waitFor(() => fetchCalls.length === 3);
+  assert.equal(rt.queue.pendingCount, 2);
+  await bridge.onComplete({ request_id: rt.queue.items.find((it) => it.sender_id === 'u2').request_id, answer: 'ok' });
+  await waitFor(() => fetchCalls.length === 4);
+  assert.equal(fetchCalls[3].body.sender_id, 'u4');
+});
+
+test('only a group question’s sender can attach a quoted file to its follow-up', async (t) => {
+  const ctx = await setup({ localRequest: true });
+  t.after(ctx.cleanup);
+  const { rt, bridge, fetchCalls, mediaKey } = ctx;
+  const place = { chattype: 'group', chatid: 'team' };
+  await bridge.updateConnection({ id: rt.meta.id, allowedGroups: ['team'] });
+  await receive(ctx, 'quoted-owner', '@Bot 看图', 'u2', place);
+  await waitFor(() => fetchCalls.length === 1);
+  const request_id = fetchCalls[0].body.request_id;
+  const answer = bridge.onAsk({ request_id, question: '请提供图片' });
+  const quote = { msgtype: 'image', image: { url: 'https://media.example/enc', aeskey: mediaKey.toString('base64') } };
+  await receive(ctx, 'someone-else', '@Bot 另一张图片', 'u3', { ...place, quote });
+  assert.equal(rt.pendingAsks.size, 1);
+  assert.equal(rt.queue.items[0].attachments.length, 0);
+  assert.equal(rt.queue.items[1].attachments.length, 1);
+  await receive(ctx, 'quoted-answer', '@Bot 这张', 'u2', { ...place, quote });
+  assert.equal(rt.pendingAsks.size, 0);
+  const { extra } = await answer;
+  assert.equal(extra.answer, '这张');
+  assert.equal(extra.attachments[0].type, 'image');
+  assert.notEqual(extra.attachments[0].path, rt.queue.items[1].attachments[0].path);
+});
+
+test('a missing in-scope attachment still delivers the reply and a brief notice', async (t) => {
+  const ctx = await setup({ localRequest: true });
+  t.after(ctx.cleanup);
+  const { rt, bridge, sock } = ctx;
+  await receive(ctx, 'missing');
+  await waitFor(() => rt.queue.items[0]?.state === 'dispatched');
+  const { request_id } = rt.queue.items[0];
+  const file = path.join(bridge.outboxRoot, request_id, 'missing.txt');
+  const r = await bridge.onComplete({ request_id, answer: '全部正文', files: [file] });
+  assert.ok(r.ok);
+  assert.equal(rt.queue.items.length, 0);
+  const text = sock.sent.find((f) => f.body?.stream?.finish).body.stream.content;
+  assert.match(text, /^全部正文/);
+  assert.match(text, /附件 1（文件不存在或无法读取）/);
+  assert.doesNotMatch(text, /missing.txt/);
+});
+
+test('a stalled Secret check can time out or shut down without saving or leaving a retry socket', async (t) => {
+  const ctx = await setup();
+  t.after(ctx.cleanup);
+  const { rt, bridge, orca } = ctx;
+  const id = rt.meta.id;
+  const old = rt.conn;
+  bridge.SocketImpl = class extends FakeSocket {
+    send(data) {
+      if (JSON.parse(data).cmd === 'aibot_subscribe') return true;
+      return super.send(data);
+    }
+  };
+  const timer = bridge.timers.setTimeout;
+  let expire;
+  bridge.timers.setTimeout = (cb, ms) => {
+    if (ms === 12000) { expire = cb; return null; }
+    return timer(cb, ms);
+  };
+  const first = bridge.updateSecret({ id, secret: 'timeout-secret' });
+  const trial = FakeSocket.instances.at(-1);
+  expire();
+  assert.equal((await first).ok, false);
+  assert.ok(trial.closed);
+  assert.equal(rt.conn, old);
+  await waitFor(() => old.online);
+  const second = bridge.updateSecret({ id, secret: 'interrupted-secret' });
+  const interrupted = FakeSocket.instances.at(-1);
+  await bridge.stop();
+  assert.equal((await second).ok, false);
+  assert.ok(interrupted.closed);
+  assert.equal(rt.conn, null);
+  assert.equal(orca._secrets.get(K.SECRET_PREFIX + id), 'sec-feat');
 });
