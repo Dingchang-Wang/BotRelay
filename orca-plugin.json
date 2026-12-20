@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "wecom-connector",
   "name": "WeCom Connector",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Use Orca Bots in WeCom chats with QR setup, live progress, file sharing, private approvals, and multi-select questions.",
   "author": {
     "name": "Dingchang-Wang",
@@ -138,27 +138,45 @@
     }
   ],
   "cover": {
-    "path": "docs/images/cover.png",
-    "alt": "WeCom Connector panel showing connected WeCom bots and connection status"
+    "path": "docs/images/cover.webp",
+    "alt": "WeCom Connector for Orca. A purple W connects to a green chat bubble beside a task checklist."
   },
   "screenshots": [
     {
       "path": "docs/images/panel.png",
-      "alt": "Two WeCom bots with connection status and a private pairing command",
-      "caption": "Monitor active requests and pair each bot in a private chat.",
+      "alt": "Two WeCom connections with active tasks, queued requests and a pending response",
+      "caption": "See which bots are online and which tasks need a reply.",
+      "theme": "light"
+    },
+    {
+      "path": "docs/images/welcome.png",
+      "alt": "First connection screen with an Orca Bot selector, QR setup and a manual credentials option",
+      "caption": "Choose an Orca Bot to link to WeCom. Existing bots can use their own credentials.",
       "theme": "light"
     },
     {
       "path": "docs/images/qr-flow.png",
-      "alt": "WeCom Connector QR binding dialog in the Orca sidebar",
-      "caption": "Scan a locally rendered QR code to connect a WeCom smart bot.",
+      "alt": "QR setup dialog for Operations Bot showing an inactive demonstration code",
+      "caption": "Scan the code in your own panel to connect a WeCom smart bot.",
+      "theme": "light"
+    },
+    {
+      "path": "docs/images/pairing.png",
+      "alt": "Connected bot with an example one-time pairing command and copy button",
+      "caption": "Send the one-time command to your bot in a private chat to verify ownership.",
       "theme": "light"
     },
     {
       "path": "docs/images/permissions.png",
-      "alt": "Separate access settings for invited members, group chats and private approvals",
-      "caption": "Manage member and group access, including who can answer private approval requests.",
+      "alt": "Member, group and private approval settings for a paired bot",
+      "caption": "Choose who can ask questions and who can approve actions for their own tasks.",
       "theme": "light"
+    },
+    {
+      "path": "docs/images/dark.png",
+      "alt": "Dark theme with one active bot and another waiting for private pairing",
+      "caption": "Manage connections and pairing codes in Orca’s dark theme.",
+      "theme": "dark"
     }
   ],
   "icon": "docs/images/icon.png"

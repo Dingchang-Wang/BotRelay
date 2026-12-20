@@ -43,7 +43,7 @@ import {
 import { promptStep, promptCommand, stepChoice } from './lib/prompt-session.mjs';
 import { fitsAskCard, buildAskCard, buildVoteCard, cardChoices, numberedChoices, buildResultCard, buildStopCard, newTaskId } from './lib/cards.mjs';
 
-export const PLUGIN_VERSION = '1.1.0';
+export const PLUGIN_VERSION = '1.2.0';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
