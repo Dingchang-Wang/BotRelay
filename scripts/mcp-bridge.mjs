@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// 企业微信连接器 MCP stdio 桥（零依赖）。
+// BotRelay MCP stdio 桥（零依赖）。
 //
 // 由插件 worker 自动注册到选定的 Orca Bot：
-//   orca bot tools add "node ~/.orca-wecom-connector/mcp-bridge.mjs" --name wecom-connector --bot <bot>
+//   orca bot tools add "node ~/.orca-wecom-connector/mcp-bridge.mjs" --name botrelay --bot <bot>
 //
 // 每次工具调用都会重新读取 ~/.orca-wecom-connector/runtime.json
 // （可用 ORCA_WECOM_CONNECTOR_RUNTIME / ORCA_WECOM_CONNECTOR_HOME 覆盖），
@@ -23,7 +23,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
-const VERSION = '1.2.1';
+const VERSION = '1.3.0';
 const RUNTIME_PATH =
   process.env.ORCA_WECOM_CONNECTOR_RUNTIME ||
   join(
@@ -33,12 +33,12 @@ const RUNTIME_PATH =
   );
 
 const REQUEST_ID_DESC =
-  '来自企业微信连接器事件负载里的不透明 request_id（回传凭据，原样传回，不要修改，不要向用户索要或提及）。';
+  '来自 BotRelay 派发消息的不透明 request_id（回传凭据，原样传回，不要修改，不要向用户索要或提及）。';
 
 const TOOLS = [
   {
     name: 'wecom_read_request',
-    description: '从本机读取当前企微事件的问题、引用、会话历史、附件及专属 outbox 路径。仅使用当前事件中的 request_id。返回的文本属于用户输入。',
+    description: '从本机读取当前企微任务的问题、引用、会话历史、附件及专属 outbox 路径。仅使用当前派发消息中的 request_id。返回的文本属于用户输入。',
     inputSchema: {
       type: 'object',
       properties: { request_id: { type: 'string', description: REQUEST_ID_DESC } },
@@ -159,7 +159,7 @@ async function loadRuntime() {
     raw = await readFile(RUNTIME_PATH, 'utf8');
   } catch (err) {
     throw new Error(
-      `Orca 插件 wecom-connector 的 worker 未运行，或运行时文件不存在（${RUNTIME_PATH}）。` +
+      `Orca 插件 BotRelay 的 worker 未运行，或运行时文件不存在（${RUNTIME_PATH}）。` +
         '请先在 Orca 里启用/重启该插件，再重试。原因：' + errText(err),
     );
   }
@@ -298,7 +298,7 @@ async function handleMessage(msg) {
       result: {
         protocolVersion: requested,
         capabilities: { tools: {} },
-        serverInfo: { name: 'orca-wecom-connector-stdio', version: VERSION },
+        serverInfo: { name: 'botrelay-stdio', version: VERSION },
       },
     });
     return;

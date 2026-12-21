@@ -84,7 +84,7 @@ test('cards: structures', () => {
   assert.deepEqual(ask.button_list.map((b) => b.key), ['opt_0', 'opt_1']);
   assert.ok(ask.main_title.desc.includes('选哪个'));
   const stop = buildStopCard({ taskId: 'stop_1', name: 'Bot' });
-  assert.equal(stop.button_list[0].text, '停止');
+  assert.equal(stop.button_list[0].text, '取消或停止接收');
   assert.equal(buildResultCard({ taskId: 't', title: '已回复', desc: 'A', color: 3 }).card_type, 'text_notice');
 });
 

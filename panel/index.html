@@ -1,4 +1,4 @@
-<!-- 企业微信连接器面板（Orca html panel fragment）。
+<!-- BotRelay（Orca html panel fragment）。
      所有网络与敏感操作都在 worker 里；面板只通过 orca.plugin.request / orca.plugin.on 通信。 -->
 <meta charset="utf-8">
 <style>
@@ -83,7 +83,7 @@
   .page-header{margin:0 0 20px;gap:10px}
   .brand{display:grid;place-items:center;flex:none;width:36px;aspect-ratio:1;border-radius:11px;
     background:linear-gradient(145deg,#8068ed,#4f35b5 72%);box-shadow:inset 0 1px 1px #fff5,0 2px 4px #4f35b520}
-  .brand::after{content:"W";font:1000 16px/23px "Segoe UI",Arial,sans-serif;display:block;text-align:center;width:23px;
+  .brand::after{content:"B";font:1000 16px/23px "Segoe UI",Arial,sans-serif;display:block;text-align:center;width:23px;
     height:23px;border-radius:7px;background:white;color:#6045ce}
   .toolbar{gap:2px}
   .pill,.counter{display:inline-flex;gap:6px;align-items:center;font-size:12px;line-height:1.45;font-weight:550;
@@ -289,7 +289,7 @@
 <main id="app">
   <header class="page-header">
     <span class="brand" aria-hidden="true"></span>
-    <h1>企业微信</h1>
+    <h1>BotRelay</h1>
     <span id="topStatus" class="pill" aria-live="polite">加载中…</span>
     <span class="spacer"></span>
     <div class="toolbar">
@@ -307,7 +307,7 @@
   <section class="metrics" id="metrics" aria-label="任务概览" hidden>
     <div class="metric"><span class="symbol" data-icon="activity"></span><b id="metricActive">0</b><small>处理中</small></div>
     <div class="metric"><span class="symbol" data-icon="list"></span><b id="metricQueued">0</b><small>排队中</small></div>
-    <div class="metric" title="等待发起人审批或回答的问题"><span class="symbol" data-icon="message"></span><b id="metricPending">0</b><small>待回复</small></div>
+    <div class="metric" title="等待发起人回答的问题"><span class="symbol" data-icon="message"></span><b id="metricPending">0</b><small>待回复</small></div>
   </section>
 
   <div class="section-head" id="connectionsHeader" hidden>
@@ -388,7 +388,6 @@
     manualBusy: false,
     confirmDelete: null,
     confirmReset: null,
-    confirmUpgrade: null,
     epoch: 0,
     refresh: 0,
     qr: null,
@@ -611,14 +610,6 @@
       if (current !== host.children[i]) host.insertBefore(current, host.children[i] || null);
     });
     existing.forEach(function (node) { node.remove(); });
-    var native = state.editing && $('e-native-' + state.editing);
-    if (native) native.onchange = function () {
-      $('e-approvers-' + state.editing).hidden = !native.checked;
-    };
-    var allMembers = state.editing && $('e-all-members-' + state.editing);
-    if (allMembers) allMembers.onchange = function () {
-      $('e-subset-' + state.editing).hidden = allMembers.checked;
-    };
     host.querySelectorAll('[data-act]').forEach(function (btn) {
       if (btn._bound) return;
       btn._bound = true;
@@ -705,7 +696,7 @@
     h += '</div>';
     if (c.detail) h += '<div class="note">' + esc(c.detail) + '</div>';
     if (c.hasOwner && !c.pairedOwner && !c.pairingCode) {
-      h += '<div class="hint">私聊审批未启用，请先验证当前所有者。 <button class="link" data-act="verify-owner" data-id="' +
+      h += '<div class="hint">请验证当前所有者。 <button class="link" data-act="verify-owner" data-id="' +
         id + '">生成配对码</button></div>';
     }
     var test = state.tests.get(c.id);
@@ -725,21 +716,13 @@
 
   function editorHtml(c, id) {
     var reset = state.confirmReset === c.id;
-    var upgrade = state.confirmUpgrade === c.id;
     var deleting = state.confirmDelete === c.id;
     var h = '<div class="edit-box" id="editor-' + id + '" data-owner="' + esc(c.ownerUserIdFull) +
       '" data-verified="' + !!c.pairedOwner + '">';
     h += '<div class="field-section">';
     h += '<label for="e-name-' + id + '">连接名称</label><input id="e-name-' + id + '" value="' + esc(c.name) + '">';
-    h += '<div class="transport-info"><div class="connection-info hint"><span>BotID · ' + esc(c.botIdMasked || '—') + '</span><span>自动化 · ' +
-      esc(c.automationIdMasked || '—') + '</span></div>';
-    h += '<div class="hint">Webhook · ' + esc(c.webhookHint || (c.hasWebhook ? '已保存' : '未配置')) +
-      (c.localRequest ? ' · 仅传请求编号，Bot 在本机读取内容。' :
-        ' · 旧版请求包含正文、历史和附件信息。 <button class="link" data-act="upgrade" data-id="' + id + '">切换到本机读取</button>') + '</div>';
-    h += '<div class="upgrade-confirm">';
-    if (upgrade && !c.localRequest) h += '<div class="delete-confirm" role="alert"><span>将更新默认自动化提示词，保留原 Webhook 和自定义提示词。</span>' +
-      '<button data-act="upgrade-cancel" data-id="' + id + '">取消</button><button class="primary" data-act="upgrade-apply" data-id="' + id + '">确认切换</button></div>';
-    h += '</div></div>';
+    h += '<div class="transport-info"><div class="connection-info hint"><span>BotID · ' + esc(c.botIdMasked || '—') +
+      '</span><span>本机直连 · MCP</span></div></div>';
     h += '<details class="credentials"><summary>更新机器人 Secret</summary>' +
       '<p class="hint">验证时会短暂重连当前机器人，验证通过后保存。原有配置和任务会保留。</p>' +
       '<input type="password" autocomplete="off" spellcheck="false" aria-label="新 Secret" placeholder="输入新 Secret" id="e-secret-' + id + '">' +
@@ -748,7 +731,7 @@
     h += '<div class="field-section"><h3 class="section-label">' + icon('user') + '谁可以提问</h3><div class="form-grid">';
     h += '<div><label for="e-allow-' + id + '">受邀成员</label>';
     h += '<textarea id="e-allow-' + id + '" placeholder="成员 userid，用逗号或换行分隔">' + esc((c.allowedUsers || []).join('\n')) + '</textarea>';
-    h += '<p class="hint">所有者和受邀成员可提问、回答追问和停止自己的任务。</p>';
+    h += '<p class="hint">所有者和受邀成员可提问、回答追问、取消排队或停止接收回复。</p>';
     var seen = (c.seenPeople || []).filter(function (p) {
       return p.id !== c.ownerUserIdFull && (c.allowedUsers || []).indexOf(p.id) < 0;
     });
@@ -762,7 +745,7 @@
     }
     h += '</div><div><label for="e-groups-' + id + '">授权群聊</label>';
     h += '<textarea id="e-groups-' + id + '" placeholder="群 chatid，用逗号或换行分隔">' + esc((c.allowedGroups || []).join('\n')) + '</textarea>';
-    h += '<p class="hint">群成员可 @ 机器人提问并回答自己任务的普通追问。群授权不包含停止任务或审批权限。</p>';
+    h += '<p class="hint">群成员可 @ 机器人提问并回答自己任务的普通追问。群授权不包含取消任务或停止接收的权限。</p>';
     var groups = (c.seenGroups || []).filter(function (g) { return (c.allowedGroups || []).indexOf(g) < 0; });
     if (groups.length) {
       h += '<div class="pick-list hint">最近群聊';
@@ -772,17 +755,8 @@
       h += '</div>';
     }
     h += '</div></div></div>';
-    h += '<div class="field-section"><label class="switch-label"><strong>' + icon('shield') +
-      ' 私聊审批与问答</strong><input type="checkbox" id="e-native-' + id + '"' +
-      (c.nativePrompts ? ' checked' : '') + (!c.pairedOwner ? ' disabled' : '') + '></label>';
-    h += '<p class="hint">发起人可在私聊回答问题，按 Orca 提供的选项批准本次操作或设置长期规则。群里只发提醒。</p>';
-    h += '<div class="nested" id="e-approvers-' + id + '"' + (!c.nativePrompts ? ' hidden' : '') + '>';
-    h += '<label class="switch-label">允许所有受邀成员审批自己的任务<input type="checkbox" id="e-all-members-' + id + '"' +
-      (c.approveAllMembers ? ' checked' : '') + '></label>';
-    h += '<div class="subset" id="e-subset-' + id + '"' + (c.approveAllMembers ? ' hidden' : '') + '>';
-    h += '<label for="e-trusted-' + id + '">允许审批的受邀成员</label>';
-    h += '<textarea id="e-trusted-' + id + '" placeholder="留空时仅所有者可审批">' + esc((c.approvalUsers || []).join('\n')) + '</textarea></div>';
-    h += '<p class="hint">获授权的成员可以批准 Bot 在你的电脑上执行操作。请仅邀请信任的人。</p></div>';
+    h += '<div class="field-section"><strong>' + icon('shield') + ' 任务权限</strong>';
+    h += '<p class="hint">只邀请可信成员。Bot 会使用本机配置的工具。普通追问在企微回答，工具授权和原生问答请在 Orca 中处理。</p>';
     if (c.hasOwner && !c.pairedOwner) {
       h += '<div class="hint">旧连接需先用配对码验证当前所有者。 <button class="link" data-act="verify-owner" data-id="' + id + '">验证所有者</button></div>';
     } else if (!c.hasOwner) {
@@ -794,8 +768,8 @@
     h += '<div class="action-confirm">';
     if (reset || deleting) {
       h += '<div class="delete-confirm" role="alert"><span>' + (reset
-        ? '解除绑定会停止当前任务，清空成员和群聊授权，并关闭私聊审批。之后需重新配对。'
-        : '删除连接将清除本地凭证、队列和历史。' + (c.automationOwned ? '专用自动化也会移除。' : '已有自动化会保留。')) + '</span>';
+        ? '解除绑定会停止接收当前回复，清空成员和群聊授权。之后需重新配对。'
+        : '删除连接将清除本地凭证、队列和历史。') + '</span>';
       h += '<button data-act="' + (reset ? 'reset-cancel' : 'delete-cancel') + '" data-id="' + id + '">取消</button>';
       h += '<button class="danger" data-act="' + (reset ? 'reset-apply' : 'delete-apply') + '" data-id="' + id + '">' +
         (reset ? '确认解除' : '确认删除') + '</button></div>';
@@ -815,27 +789,14 @@
 
   // ---------------------------------------------------------------- 连接操作
   function onConnAction(act, id) {
-    if (act === 'edit-toggle' || ['upgrade', 'upgrade-cancel', 'reset-owner', 'reset-cancel', 'delete', 'delete-cancel'].indexOf(act) >= 0) {
+    if (act === 'edit-toggle' || ['reset-owner', 'reset-cancel', 'delete', 'delete-cancel'].indexOf(act) >= 0) {
       state.confirmReset = act === 'reset-owner' ? id : null;
       state.confirmDelete = act === 'delete' ? id : null;
-      state.confirmUpgrade = act === 'upgrade' ? id : null;
       if (act === 'edit-toggle') state.editing = state.editing === id ? null : id;
       render();
       var editor = $('editor-' + id);
       var notice = editor && editor.querySelector('.delete-confirm');
       if (notice) notice.scrollIntoView({ block: 'nearest' });
-      return;
-    }
-    if (act === 'upgrade-apply' && state.confirmUpgrade === id) {
-      req('wecom.conn.update', { id: id, upgradeRequestMode: true }, 40000).then(function (r) {
-        if (!r || !r.ok) throw new Error((r && r.error) || '切换失败');
-        state.confirmUpgrade = null;
-        toast('已切换为本机读取');
-        return loadState();
-      }).catch(function (e) {
-        if ($('e-err-' + id)) $('e-err-' + id).textContent = e.message;
-        else showErr(e);
-      });
       return;
     }
     if (act === 'copy-pair') {
@@ -929,9 +890,6 @@
       name: $('e-name-' + id).value,
       allowedUsers: $('e-allow-' + id).value,
       allowedGroups: $('e-groups-' + id).value,
-      nativePrompts: $('e-native-' + id).checked,
-      approveAllMembers: $('e-all-members-' + id).checked,
-      approvalUsers: $('e-native-' + id).checked && !$('e-all-members-' + id).checked ? $('e-trusted-' + id).value : '',
     };
     req('wecom.conn.update', input).then(function (r) {
       if (r && r.ok) { if (state.editing === id) state.editing = null; toast('已保存'); loadState(); return; }
@@ -1278,8 +1236,8 @@
         callbackPort: 51234, mcpPath: '~/.orca-wecom-connector/mcp-bridge.mjs',
         settings: { requestTimeoutSec: 900, queueConcurrency: 1, autoConnect: true },
         connections: [
-          { localRequest: true, id: 'c_demo1', name: 'Engineering Bot', botIdMasked: 'wecom…abcd', orcaBotName: 'Engineering Bot', hasWebhook: true, status: 'online', statusLabel: '在线', detail: '', queue: 0, inflight: 0, hasOwner: true, pairedOwner: true, ownerName: 'Demo User', ownerUserId: 'demo-…user', allowedUsers: [], automationIdMasked: 'auto…demo', webhookHint: 'https://…/', lastActivityText: '10:00:12' },
-          { localRequest: true, id: 'c_demo2', name: 'Operations Bot', botIdMasked: 'wecom…efgh', orcaBotName: 'Operations Bot', hasWebhook: true, status: 'online', statusLabel: '在线', detail: '', queue: 0, inflight: 0, hasOwner: true, pairedOwner: true, ownerName: 'Demo User', ownerUserId: 'demo-…user', allowedUsers: [], automationIdMasked: 'auto…ops', webhookHint: 'https://…/', lastActivityText: '10:00:09' }
+          { id: 'c_demo1', name: 'Engineering Bot', botIdMasked: 'wecom…abcd', orcaBotName: 'Engineering Bot', status: 'online', statusLabel: '在线', detail: '', queue: 0, inflight: 0, hasOwner: true, pairedOwner: true, ownerName: 'Demo User', ownerUserId: 'demo-…user', allowedUsers: [], lastActivityText: '10:00:12' },
+          { id: 'c_demo2', name: 'Operations Bot', botIdMasked: 'wecom…efgh', orcaBotName: 'Operations Bot', status: 'online', statusLabel: '在线', detail: '', queue: 0, inflight: 0, hasOwner: true, pairedOwner: true, ownerName: 'Demo User', ownerUserId: 'demo-…user', allowedUsers: [], lastActivityText: '10:00:09' }
         ]
       };
     }

@@ -7,7 +7,6 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { Bridge } from '../main.mjs';
 import { makeFakeOrca, FakeSocket, waitFor, pairOwner } from '../tests/helpers.mjs';
-import { makeSteps } from '../lib/provision.mjs';
 import { qrToSvg } from '../lib/qrcode.mjs';
 
 const N = Number(process.argv[2] || 400);
@@ -29,16 +28,15 @@ async function main() {
 
   const orca = makeFakeOrca();
   let dispatchResolve = null;
-  let fetchCount = 0;
+  let dispatchCount = 0;
   const cliApi = {
     listBots: async () => [{ id: 'b1', name: 'Coder', agent: 'claude' }],
     listBotTools: async () => ({ own: [], inherited: [] }),
     addBotTool: async () => ({}),
-    removeBotTool: async () => ({}),
-    listAutomations: async () => [],
-    createWebhookAutomation: async () => ({ id: 'auto-1' }),
-    removeAutomation: async () => ({}),
-    listWebhooks: async () => [],
+    sendHandoff: async () => {
+      dispatchCount++;
+      dispatchResolve?.();
+    },
   };
   const bridge = new Bridge({
     orca,
@@ -46,16 +44,6 @@ async function main() {
     cliPath: 'orca',
     cliApi,
     qr: { requestQrCode: async () => ({ ok: true, scode: 'sc', authUrl: 'https://x' }), pollQrCode: async () => ({ kind: 'init' }) },
-    fetchImpl: async () => {
-      fetchCount++;
-      dispatchResolve?.();
-      return { ok: true, status: 200, text: async () => 'ok' };
-    },
-    provisionImpl: async (input) => {
-      const steps = makeSteps().map((s) => ({ ...s, state: 'done', detail: '' }));
-      input.onStep?.(steps);
-      return { automationId: 'auto-1', hookId: 'wh_1', webhookUrl: 'https://hooks.example/secret', toolName: 'wecom-connector', steps };
-    },
   });
 
   try {
@@ -79,7 +67,7 @@ async function main() {
     for (let i = 0; i < N; i++) {
       let dispatched = false;
       const dispatchedP = new Promise((resolve) => { dispatchResolve = () => { dispatched = true; resolve(); }; });
-      const before = fetchCount;
+      const before = dispatchCount;
       const t0 = performance.now();
       await bridge.onCallback(rt, 'message', {
         msgid: `m-${i}`, chattype: 'single', from: { userid: 'u1', name: 'Alice' }, msgtype: 'text', text: { content: `hello ${i}` },
@@ -99,7 +87,7 @@ async function main() {
       const c0 = performance.now();
       await bridge.onComplete({ request_id: item.request_id, answer: `answer ${i}` });
       completeLat.push(performance.now() - c0);
-      if (fetchCount === before) throw new Error('dispatch missing');
+      if (dispatchCount === before) throw new Error('dispatch missing');
     }
 
     for (let i = 0; i < 200; i++) {

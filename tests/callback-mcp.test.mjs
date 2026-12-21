@@ -98,7 +98,7 @@ test('mcp bridge: stdio protocol + calls back to worker', async () => {
     });
 
     const init = await rpc('initialize', { protocolVersion: '2024-11-05' });
-    assert.equal(init.result.serverInfo.name, 'orca-wecom-connector-stdio');
+    assert.equal(init.result.serverInfo.name, 'botrelay-stdio');
     const list = await rpc('tools/list', {});
     const names = list.result.tools.map((t) => t.name).sort();
     assert.deepEqual(names, ['wecom_ask', 'wecom_complete', 'wecom_fail', 'wecom_read_request', 'wecom_report_progress', 'wecom_send_file']);

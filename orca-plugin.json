@@ -2,26 +2,26 @@
   "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
   "manifestVersion": 2,
   "id": "wecom-connector",
-  "name": "WeCom Connector",
-  "version": "1.2.1",
-  "description": "Use Orca Bots in WeCom chats with QR setup, live progress, file sharing, private approvals, and multi-select questions.",
+  "name": "BotRelay",
+  "version": "1.3.0",
+  "description": "Third-party WeCom plugin for Orca. Connect a bot by QR code, share files, follow progress and answer questions directly in chat.",
   "author": {
     "name": "Dingchang-Wang",
     "url": "https://github.com/Dingchang-Wang"
   },
-  "repository": "https://github.com/Dingchang-Wang/wecomm_orca_bridge",
+  "repository": "https://github.com/Dingchang-Wang/BotRelay",
   "license": "Apache-2.0",
   "execution": "trusted-worker",
   "main": "main.mjs",
   "pluginApi": 1,
   "engines": {
-    "orca": ">=1.4.248"
+    "orca": ">=1.4.290"
   },
   "contributes": {
     "panels": [
       {
         "id": "connectors",
-        "title": "企业微信",
+        "title": "BotRelay",
         "icon": "bot",
         "entry": "panel/index.html"
       }
@@ -29,28 +29,28 @@
     "commands": [
       {
         "id": "wecom.status",
-        "title": "企业微信: 显示状态"
+        "title": "BotRelay · 显示状态"
       },
       {
         "id": "wecom.connect",
-        "title": "企业微信: 连接所有已绑定机器人"
+        "title": "BotRelay · 连接所有已绑定机器人"
       },
       {
         "id": "wecom.disconnect",
-        "title": "企业微信: 断开所有连接"
+        "title": "BotRelay · 断开所有连接"
       },
       {
         "id": "wecom.diagnostics",
-        "title": "企业微信: 导出脱敏诊断信息"
+        "title": "BotRelay · 导出脱敏诊断信息"
       }
     ],
     "statusBarItems": [
       {
         "id": "wecom-status",
-        "text": "企业微信: 离线",
+        "text": "BotRelay · 离线",
         "icon": "bot",
         "tone": "neutral",
-        "tooltip": "企业微信连接器：点击打开面板",
+        "tooltip": "打开 BotRelay 连接面板",
         "command": "wecom.status"
       }
     ],
@@ -75,7 +75,7 @@
       {
         "key": "requestTimeoutSec",
         "title": "任务无进展超时（秒）",
-        "description": "超过设定时间未收到进展时复核运行状态。仍在执行或等待原生审批的任务继续等待，超过流式窗口后使用普通消息。",
+        "description": "超过设定时间未收到 Bot 进度或结果时停止等待。普通追问按单独的等待时限处理，Orca 中的任务仍可能继续。",
         "type": "integer",
         "default": 540,
         "minimum": 60,
@@ -139,7 +139,7 @@
   ],
   "cover": {
     "path": "docs/images/cover.webp",
-    "alt": "WeCom Connector for Orca. A purple W connects to a green chat bubble beside a task checklist."
+    "alt": "BotRelay · Connect Orca Bots to WeCom chats."
   },
   "screenshots": [
     {
@@ -168,8 +168,8 @@
     },
     {
       "path": "docs/images/permissions.png",
-      "alt": "Member, group and private approval settings for a paired bot",
-      "caption": "Choose who can ask questions and who can approve actions for their own tasks.",
+      "alt": "Member and group access settings for a paired bot",
+      "caption": "Choose which members and groups can ask questions.",
       "theme": "light"
     },
     {

@@ -17,20 +17,18 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
   process.env.ORCA_WECOM_CONNECTOR_HOME = tmp;
 
   const orca = makeFakeOrca();
-  const fetchCalls = [];
+  const handoffs = [];
   let qrPollResult = { kind: 'init', status: 'init' };
   let provisionCalls = [];
-  const removedAutomations = [];
 
   const cliApi = {
     listBots: async () => [{ id: 'b1', name: 'Coder', agent: 'claude' }],
     listBotTools: async () => ({ own: [], inherited: [] }),
     addBotTool: async () => ({}),
-    removeBotTool: async () => ({}),
-    listAutomations: async () => [],
-    createWebhookAutomation: async () => ({ id: 'unused' }),
-    removeAutomation: async (_cli, id) => { removedAutomations.push(id); },
-    listWebhooks: async () => [],
+    sendHandoff: async (_cli, bot, request_id) => {
+      const { extra: body } = await bridge.onReadRequest({ request_id });
+      handoffs.push({ bot, body });
+    },
   };
 
   const bridge = new Bridge({
@@ -42,15 +40,11 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
       requestQrCode: async () => ({ ok: true, scode: 'sc1', authUrl: 'https://work.weixin.qq.com/ai/qc/auth?x=1' }),
       pollQrCode: async () => qrPollResult,
     },
-    fetchImpl: async (url, init) => {
-      fetchCalls.push({ url, body: JSON.parse(init.body) });
-      return { ok: true, status: 200, text: async () => 'ok' };
-    },
     provisionImpl: async (input) => {
       provisionCalls.push(input);
       const steps = makeSteps().map((s) => ({ ...s, state: 'done', detail: 'ok' }));
       input.onStep?.(steps);
-      return { automationId: 'auto-' + provisionCalls.length, hookId: 'wh_' + provisionCalls.length, webhookUrl: 'https://hooks.example/secret-key-xyz', toolName: 'wecom-connector', steps };
+      return { toolName: 'botrelay', steps };
     },
   });
 
@@ -79,20 +73,19 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
 
     const rt = bridge.conns.get(connected.connection.id);
     assert.equal(rt.meta.orcaBotName, 'Coder');
-    assert.equal(rt.meta.automationId, 'auto-1');
-    assert.equal(rt.meta.hookId, 'wh_1');
+    assert.equal(rt.meta.toolName, 'botrelay');
     assert.equal(orca._secrets.get('wecom.botSecret.' + rt.meta.id), 'wsecret-123456');
-    assert.equal(orca._secrets.get('wecom.webhookUrl.' + rt.meta.id), 'https://hooks.example/secret-key-xyz');
+    assert.equal(orca._secrets.size, 1);
     await waitFor(() => rt.conn?.online);
     await pairOwner(bridge, rt);
     const sock = FakeSocket.instances.at(-1);
 
-    // 3) 入站消息 → 派发 webhook，私聊配对后，流式回执
+    // 3) Pair, dispatch, then read the request through MCP.
     await bridge.onCallback(rt, 'message', {
       msgid: 'm1', chattype: 'single', from: { userid: 'u1', name: 'Alice' }, msgtype: 'text', text: { content: 'hello' },
     }, { req_id: 'cb-1' });
-    await waitFor(() => fetchCalls.length === 1);
-    const req1 = fetchCalls[0].body;
+    await waitFor(() => handoffs.length === 1);
+    const req1 = handoffs[0].body;
     assert.equal(req1.text, 'hello');
     assert.equal(req1.connection_id, rt.meta.id);
     assert.equal(req1.bot_label, 'Coder');
@@ -131,8 +124,8 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
     await bridge.onCallback(rt, 'message', {
       msgid: 'm2', chattype: 'single', from: { userid: 'u1', name: 'Alice' }, msgtype: 'text', text: { content: 'again' },
     }, { req_id: 'cb-2' });
-    await waitFor(() => fetchCalls.length === 2);
-    const req2 = fetchCalls[1].body;
+    await waitFor(() => handoffs.length === 2);
+    const req2 = handoffs[1].body;
     assert.equal(req2.history.length, 2);
     const askPromise = bridge.onAsk({ request_id: req2.request_id, question: '选哪个？', options: ['A', 'B'] });
     await waitFor(() => rt.pendingAsks.size === 1);
@@ -151,11 +144,11 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
     await bridge.onComplete({ request_id: req2.request_id, answer: '已按 B 处理' });
 
     // 7) 非授权用户被拒绝；加入白名单后可用；msgid 去重
-    const before = fetchCalls.length;
+    const before = handoffs.length;
     await bridge.onCallback(rt, 'message', {
       msgid: 'm4', chattype: 'single', from: { userid: 'u2', name: 'Bob' }, msgtype: 'text', text: { content: 'hi' },
     }, { req_id: 'cb-4' });
-    assert.equal(fetchCalls.length, before);
+    assert.equal(handoffs.length, before);
     const denyFrame = sock.sent.filter((f) => f.cmd === 'aibot_respond_msg').at(-1);
     assert.ok(denyFrame.body.stream.content.includes('不在'));
     assert.ok(denyFrame.body.stream.finish === true);
@@ -165,17 +158,17 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
     await bridge.onCallback(rt, 'message', {
       msgid: 'm5', chattype: 'single', from: { userid: 'u2', name: 'Bob' }, msgtype: 'text', text: { content: 'hi from bob' },
     }, { req_id: 'cb-5' });
-    await waitFor(() => fetchCalls.length === before + 1);
-    const req5 = fetchCalls.at(-1).body;
+    await waitFor(() => handoffs.length === before + 1);
+    const req5 = handoffs.at(-1).body;
     assert.equal(req5.sender_id, 'u2');
     await bridge.onComplete({ request_id: req5.request_id, answer: 'ok' });
 
     // 重复 msgid 忽略
-    const n5 = fetchCalls.length;
+    const n5 = handoffs.length;
     await bridge.onCallback(rt, 'message', {
       msgid: 'm5', chattype: 'single', from: { userid: 'u2', name: 'Bob' }, msgtype: 'text', text: { content: 'dup' },
     }, { req_id: 'cb-6' });
-    assert.equal(fetchCalls.length, n5);
+    assert.equal(handoffs.length, n5);
 
     // 非文本提示
     await bridge.onCallback(rt, 'message', {
@@ -185,27 +178,26 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
     assert.ok(textOnly.body.stream.content.includes('暂不支持'));
 
     // 群聊 aibotid 不一致忽略
-    const nGroup = fetchCalls.length;
+    const nGroup = handoffs.length;
     await bridge.onCallback(rt, 'message', {
       msgid: 'm7', chattype: 'group', chatid: 'g1', aibotid: 'other-bot', from: { userid: 'u1' }, msgtype: 'text', text: { content: 'x' },
     }, { req_id: 'cb-8' });
-    assert.equal(fetchCalls.length, nGroup);
+    assert.equal(handoffs.length, nGroup);
 
-    // 8) 脱敏诊断：不含 secret / webhook URL / 消息内容
+    // 8) 脱敏诊断：不含 secret / 消息内容
     const diag = await bridge.handle('wecom.diagnostics');
-    assert.ok(diag.json.includes('"plugin": "wecom-connector"'));
+    assert.ok(diag.json.includes('"plugin": "BotRelay"'));
     assert.ok(!diag.json.includes('wsecret-123456'));
     assert.ok(!diag.json.includes('secret-key-xyz'));
     assert.ok(!diag.json.includes('hello'));
     assert.ok(!diag.json.includes('你好世界'));
 
-    // 9) 手动绑定 + 删除连接清理自动化
+    // 9) Manual binding and credential cleanup.
     const manual = await bridge.handle('wecom.bind.manual', { orcaBotId: 'b1', botId: 'wb-other', secret: 's2', name: 'Manual' });
     assert.equal(manual.ok, true);
     assert.equal(bridge.conns.size, 2);
     const rm = await bridge.handle('wecom.conn.remove', { id: rt.meta.id });
     assert.equal(rm.ok, true);
-    assert.deepEqual(removedAutomations, ['auto-1']);
     assert.equal(bridge.conns.size, 1);
     assert.equal(orca._secrets.has('wecom.botSecret.' + rt.meta.id), false);
 

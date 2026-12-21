@@ -6,7 +6,6 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { Bridge } from '../main.mjs';
 import { makeFakeOrca, FakeSocket, waitFor, pairOwner } from './helpers.mjs';
-import { makeSteps } from '../lib/provision.mjs';
 
 test('bridge: dispatch does not wait for stream ack roundtrip', async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'wecom-perf-test-'));
@@ -25,22 +24,9 @@ test('bridge: dispatch does not wait for stream ack roundtrip', async () => {
       listBots: async () => [{ id: 'b1', name: 'Coder', agent: 'claude' }],
       listBotTools: async () => ({ own: [], inherited: [] }),
       addBotTool: async () => ({}),
-      removeBotTool: async () => ({}),
-      listAutomations: async () => [],
-      createWebhookAutomation: async () => ({ id: 'a1' }),
-      removeAutomation: async () => ({}),
-      listWebhooks: async () => [],
+      sendHandoff: async () => { dispatchedAt = performance.now(); },
     },
     qr: { requestQrCode: async () => ({ ok: true, scode: 's', authUrl: 'https://x' }), pollQrCode: async () => ({ kind: 'init' }) },
-    fetchImpl: async () => {
-      dispatchedAt = performance.now();
-      return { ok: true, status: 200, text: async () => 'ok' };
-    },
-    provisionImpl: async (input) => {
-      const steps = makeSteps().map((s) => ({ ...s, state: 'done', detail: '' }));
-      input.onStep?.(steps);
-      return { automationId: 'a1', hookId: 'wh1', webhookUrl: 'https://hooks.example/secret', toolName: 'wecom-connector', steps };
-    },
   });
 
   try {

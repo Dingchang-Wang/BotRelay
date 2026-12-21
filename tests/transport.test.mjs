@@ -1,15 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createHash, randomUUID } from 'node:crypto';
-import os from 'node:os';
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import net from 'node:net';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { WeComConn, CONN_STATUS } from '../lib/wecom-connection.mjs';
 import { MiniWebSocket } from '../lib/ws-client.mjs';
-import { callRuntimeRpc } from '../lib/orca-rpc.mjs';
 import { waitFor } from './helpers.mjs';
 
 // Exercise the plug-in's real HTTP upgrade, masking and fragmented message reader on loopback.
@@ -101,31 +96,4 @@ test('closing an upgrade in progress cancels the HTTP handshake', async (t) => {
   await waitFor(() => socket.readableEnded || socket.destroyed);
   assert.equal(ws.readyState, 3);
   assert.equal(opened, false);
-});
-
-test('runtime RPC uses only the isolated local transport and accepts split responses', async (t) => {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'wecom-ipc-'));
-  const win = process.platform === 'win32';
-  const endpoint = win ? '\\\\.\\pipe\\wecom-test-' + randomUUID() : path.join(home, 'rpc.sock');
-  const server = net.createServer((socket) => {
-    socket.once('data', (data) => {
-      const request = JSON.parse(data.toString());
-      assert.equal(request.authToken, 'test-only');
-      assert.equal(request.method, 'automation.runs');
-      const answer = JSON.stringify({ id: request.id, ok: true, result: { runs: [{ id: 'run1' }] } }) + '\n';
-      socket.write('{"_keepalive":1}\n' + answer.slice(0, 10));
-      setImmediate(() => socket.end(answer.slice(10)));
-    });
-  });
-  t.after(async () => {
-    server.close();
-    await fs.rm(home, { recursive: true, force: true });
-  });
-  server.listen(endpoint);
-  await once(server, 'listening');
-  await fs.writeFile(path.join(home, 'orca-runtime.json'), JSON.stringify({
-    authToken: 'test-only', transports: [{ kind: win ? 'named-pipe' : 'unix', endpoint }],
-  }));
-  const info = await callRuntimeRpc('automation.runs', { automationId: 'a1' }, { env: { ORCA_USER_DATA_PATH: home } });
-  assert.equal(info.runs[0].id, 'run1');
 });
