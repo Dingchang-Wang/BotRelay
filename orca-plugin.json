@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "wecom-connector",
   "name": "BotRelay",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Third-party WeCom plugin for Orca. Connect a bot by QR code, share files, follow progress and answer questions directly in chat.",
   "author": {
     "name": "Dingchang-Wang",

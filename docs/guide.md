@@ -1,6 +1,6 @@
 # BotRelay 使用指南
 
-[返回首页](../README.md) · [更新说明](releases/v1.3.0.md) · [与飞书连接器对照](feishu-parity.md)
+[返回首页](../README.md) · [更新说明](https://github.com/Dingchang-Wang/BotRelay/releases/latest) · [与飞书连接器对照](feishu-parity.md)
 
 ## 准备工作
 
@@ -8,11 +8,7 @@
 - 安装 Node.js。插件会查找本机 Orca CLI，也可以用 `ORCA_CLI_PATH` 指定位置。
 - 确认你能在企业微信中创建 API 模式智能机器人，或准备好已有机器人的 BotID 和 Secret。请保持电脑在线，无需部署公网回调服务。
 
-在 Orca 中选择 **设置 → 插件 → 添加插件 → 从 Git URL…**，粘贴下面的地址并核对插件权限。已安装的用户可在插件设置中检查版本。
-
-```text
-https://github.com/Dingchang-Wang/BotRelay#v1.3.0
-```
+推荐从 [Orca 社区插件库的 BotRelay 页面](https://orca.dev/plugins/dingchang-wang/botrelay) 点击 **Open in Orca**，或在 **设置 → 插件** 中搜索 BotRelay。首次安装请核对插件权限。[其他安装方式](../README.md#快速开始) 见首页。已安装的用户可在插件设置中检查更新。
 
 ## 扫码和配对
 
@@ -67,6 +63,8 @@ https://github.com/Dingchang-Wang/BotRelay#v1.3.0
 [查看与 Orca 原生飞书连接器的逐项对照和验收步骤](feishu-parity.md)
 
 ## 数据流与隐私
+
+完整的数据流图、外部网络请求、存储位置和保留策略见 [隐私与数据流](../PRIVACY.md)，漏洞报告方式见 [安全政策](../SECURITY.md)。
 
 每次请求由本机 Orca CLI 在指定 Bot 上创建独立会话。派发内容只包含固定的工具说明和随机请求编号。Bot 通过 `wecom_read_request` 读取正文、引用、历史和附件信息，通过 MCP 工具发回进度与结果。插件按请求编号把答复送回原会话。Bot 和模型服务仍会按你的配置处理内容。
 
