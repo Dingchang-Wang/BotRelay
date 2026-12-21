@@ -1,45 +1,47 @@
-![BotRelay · 在企业微信里使用 Orca Bot](docs/images/banner.webp)
+![BotRelay · Orca Bots in WeCom](docs/images/banner.webp)
 
 [![CI](https://github.com/Dingchang-Wang/BotRelay/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Dingchang-Wang/BotRelay/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Dingchang-Wang/BotRelay)](https://github.com/Dingchang-Wang/BotRelay/releases/latest)
 
-**BotRelay 是一款第三方企业微信插件。** 在私聊里发文件，或在群里 @ 机器人，Orca Bot 会在原会话更新进度、提出问题并发回结果。
+**BotRelay is a third-party WeCom plugin for Orca.** Chat with your Bots in private or group conversations, share files, follow task progress and answer follow-up questions.
 
-[图文指南](docs/guide.md) · [更新说明](https://github.com/Dingchang-Wang/BotRelay/releases/latest) · [安全政策](SECURITY.md) · [隐私与数据流](PRIVACY.md) · [反馈问题](https://github.com/Dingchang-Wang/BotRelay/issues) · [Apache-2.0](LICENSE)
+[简体中文](README.zh-CN.md) · [User guide](docs/guide.md) · [Release notes](https://github.com/Dingchang-Wang/BotRelay/releases/latest) · [Security](SECURITY.md) · [Privacy](PRIVACY.md) · [Issues](https://github.com/Dingchang-Wang/BotRelay/issues) · [Apache-2.0](LICENSE)
 
-## 快速开始
+## Quick start
 
-准备好已登录的 Orca 桌面版 **1.4.290+**、可用的 Orca Bot 和 Node.js。企业微信需要支持 API 模式智能机器人。使用期间请保持电脑在线，无需配置 Webhook。
+You'll need Orca Desktop **1.4.290+**, a configured Orca Bot, Node.js and access to WeCom API-mode smart bots. Keep the computer online while using the plugin. No Webhook setup is required.
 
-**推荐从 Orca 社区插件库安装。** 打开 [BotRelay 插件页面](https://orca.dev/plugins/dingchang-wang/botrelay)，点击 **Open in Orca**，也可以在 Orca 的 **设置 → 插件** 中搜索 BotRelay 并安装。社区目录会校验发布版本的固定文件内容。
+**Install from the Orca Community directory.** Open the [BotRelay plugin page](https://orca.dev/plugins/dingchang-wang/botrelay) and choose **Open in Orca**, or search for BotRelay in **Settings → Plugins**. The community directory verifies the files of each listed release.
 
-如果插件库中没有 Community 来源，请通过 **Add marketplace** 添加以下地址。
+If the Community source is missing, use **Add marketplace** with the following URL and set Ref to `main`.
 
 ```text
 https://github.com/stablyai/orca-community-plugins.git
 ```
 
-Ref 填写 `main`。需要手动指定版本时，也可使用以下 Git URL 安装。
+To install a specific version manually, use this Git URL.
 
 ```text
-https://github.com/Dingchang-Wang/BotRelay#v1.3.1
+https://github.com/Dingchang-Wang/BotRelay#v1.4.0
 ```
 
-1. 打开 **BotRelay** 面板，选择 Orca Bot，点击 **扫码绑定**。已有机器人可手动填写 BotID 和 Secret。
-2. 点击 **复制指令**，私聊机器人完成配对。请勿在群里发送配对码。
-3. 试着发一份会议纪要，让 Bot 整理出负责人和待办事项。
+1. Open the **BotRelay** panel, select a Bot and choose **Scan QR code**. Existing WeCom bots can use their BotID and Secret.
+2. Copy the pairing command and send it to the bot in a private chat.
+3. Send a message or a document. For example, ask the Bot to turn meeting notes into a task list.
 
-![BotRelay 的连接和任务概览](docs/images/panel.png)
+![BotRelay connections and task overview](docs/images/panel.png)
 
-普通追问、单选和多选可以直接在企微回答。工具授权、Orca 原生问答和中断执行中的任务，请在 Orca 中处理。
+The panel follows Orca's language setting, with English and Simplified Chinese available. Untranslated locales use English. Reopen the panel after changing Orca's language if your Orca version refreshes plugin locales only when loading the panel.
 
-## 隐私与本地数据
+Answer ordinary follow-up questions directly in WeCom, including multiple selections. Handle native Orca tool approvals, native questions and interruption of running tasks in Orca.
 
-消息经本机 BotRelay 转给 Orca Bot，结果发回原企微会话。插件没有独立的开发者中转服务器或遥测功能。Bot 使用的模型服务和其他工具仍会按你的配置处理消息和文件。
+## Privacy and local data
 
-Bot Secret 保存在 Orca 的加密密钥存储中。MCP 回调只监听本机回环地址并验证访问令牌。每次提交、PR 或版本发布均在 GitHub Actions 上执行现有测试，覆盖 Windows、Linux 和 macOS。[查看完整隐私说明](PRIVACY.md) · [查看测试记录](https://github.com/Dingchang-Wang/BotRelay/actions/workflows/ci.yml)
+BotRelay passes messages to Orca Bots on your computer and returns results to the original WeCom conversation. The plugin has no developer-operated relay or telemetry. Models and other tools process content according to your Bot's configuration.
 
-### 卸载
+Secrets are stored in Orca's encrypted plugin secret storage. MCP callbacks use an authenticated loopback connection. The repository runs automated tests on Windows, Linux and macOS. See [privacy and data flow](PRIVACY.md) and [CI results](https://github.com/Dingchang-Wang/BotRelay/actions/workflows/ci.yml).
 
-BotRelay 启动时在 `~/.orca-wecom-connector/` 写入本机工具 `mcp-bridge.mjs` 和回调配置 `runtime.json`。使用期间，`attachments/` 保存收到的附件，`outbox/` 保存待发送文件，`pending/` 保存超出插件存储限制的队列数据。请勿分享该目录。
+### Uninstall
 
-卸载前先移除连接和 Bot 上的专用 MCP 工具。停用并卸载插件后，确认文件已备份，再删除上述目录。[详细清理方式](PRIVACY.md#删除数据与卸载)
+The plugin writes its MCP script and local callback configuration in `~/.orca-wecom-connector/`. The same directory holds `attachments/`, `outbox/` and `pending/` for incoming files, outgoing files and overflow queue data. Keep these files private.
+
+Remove connections and dedicated MCP tools before uninstalling. Once the plugin is stopped and uninstalled, back up any needed files and delete the remaining runtime directory. See [data deletion](PRIVACY.md#data-deletion-and-uninstall) for details.

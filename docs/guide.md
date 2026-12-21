@@ -1,129 +1,119 @@
-# BotRelay 使用指南
+# BotRelay user guide
 
-[返回首页](../README.md) · [更新说明](https://github.com/Dingchang-Wang/BotRelay/releases/latest) · [与飞书连接器对照](feishu-parity.md)
+[Home](../README.md) · [简体中文](guide.zh-CN.md) · [Release notes](https://github.com/Dingchang-Wang/BotRelay/releases/latest) · [Feishu comparison](feishu-parity.md)
 
-## 准备工作
+## Before you start
 
-- 登录 Orca 桌面版 1.4.290 或更高版本，创建一个可用的 Orca Bot。
-- 安装 Node.js。插件会查找本机 Orca CLI，也可以用 `ORCA_CLI_PATH` 指定位置。
-- 确认你能在企业微信中创建 API 模式智能机器人，或准备好已有机器人的 BotID 和 Secret。请保持电脑在线，无需部署公网回调服务。
+- Sign in to Orca Desktop 1.4.290 or later and create an Orca Bot.
+- Install Node.js. BotRelay discovers the local Orca CLI. You can also set its path via `ORCA_CLI_PATH`.
+- Ensure you can create a WeCom API-mode smart bot, or have an existing bot's BotID and Secret ready. Keep your computer online. No public callback server is needed.
 
-推荐从 [Orca 社区插件库的 BotRelay 页面](https://orca.dev/plugins/dingchang-wang/botrelay) 点击 **Open in Orca**，或在 **设置 → 插件** 中搜索 BotRelay。首次安装请核对插件权限。[其他安装方式](../README.md#快速开始) 见首页。已安装的用户可在插件设置中检查更新。
+Install BotRelay via the [Orca Community directory](https://orca.dev/plugins/dingchang-wang/botrelay). See the [installation options](../README.md#quick-start).
 
-## 扫码和配对
+The panel uses the language supplied by Orca. It supports English and Simplified Chinese, with English for other locales. If the open panel retains the previous language on your Orca version, close and reopen it to load the new locale. Host-level command and settings labels use English, as do technical logs.
 
-打开 **BotRelay** 面板。首次使用时直接选择 Orca Bot，已有连接时点击 **添加连接**。如果列表为空，请先在 Orca 中创建 Bot，回到面板点右上角的刷新按钮。
+## Scan and pair
 
-![首次使用时选择要连接的 Orca Bot](images/welcome.png)
+Open the **BotRelay** panel. Select an Orca Bot, or choose **Add connection** if you have existing connections. If the list is empty, create a Bot in Orca and refresh the panel.
 
-1. 点击 **扫码绑定**，用企业微信扫描面板里的二维码并确认。已有机器人可展开 **已有机器人？手动填写凭证**。
-2. 等待插件注册 MCP 工具并完成企业微信长连接认证。
-3. 在 **私聊配对** 中点击 **复制指令**，私聊机器人发送完整的 `pair 六位数字`。等机器人确认配对，再发第一条任务。
+![Choose an Orca Bot](images/welcome.png)
 
-| 扫码创建机器人 | 私聊验证所有者 |
+1. Click **Scan QR code**, scan in WeCom and confirm. If you already have a bot, use **Already have a bot? Enter credentials**.
+2. Wait for BotRelay to register its MCP tool and authenticate the WeCom connection.
+3. Under **Private pairing**, click **Copy command** and send the complete `pair <six digits>` command to the bot in a private chat. Wait for the pairing confirmation.
+
+| Scan to create a bot | Verify the owner in a private chat |
 | --- | --- |
-| ![扫码对话框，示例二维码无法绑定](images/qr-flow.png) | ![连接上线后，从面板复制一次性指令](images/pairing.png) |
+| ![Demonstration QR code](images/qr-flow.png) | ![One-time pairing command](images/pairing.png) |
 
-配对码一小时内有效，成功后即失效。插件重启或机器人收到群里误发的有效指令后，请以面板里的新码为准。每条连接每小时最多生成三次。拿到有效指令的人可能认领尚未配对的机器人，请勿分享配对码或截屏。
+Pairing codes expire after an hour and can be used once. Use the latest code in the panel after an accidental group disclosure or worker restart. Each connection allows up to three code generations per hour. Only share the command with your own bot in private.
 
-## 查看任务与连接
+## Connection and task overview
 
-面板顶部汇总所有连接的任务。**处理中** 包括正在等待答复的任务，**排队中** 表示等待开始处理，**待回复** 提醒你查看 Bot 的普通追问。
+**Active** counts currently processed requests, including tasks waiting for replies. **Queued** counts requests awaiting dispatch. **Awaiting reply** identifies ordinary follow-up questions. One request may count as both active and awaiting reply.
 
-| 任务概览 | 深色模式与私聊配对 |
+| Connection overview | Dark mode |
 | --- | --- |
-| ![查看两个机器人的任务和在线状态](images/panel.png) | ![深色模式中显示私聊配对指令](images/dark.png) |
+| ![Two active connections](images/panel.png) | ![Pairing in dark mode](images/dark.png) |
 
-点击 **测试连接** 可以检查企微长连接、Orca Bot、MCP 工具与本机回调。检查不会创建新任务。要验证完整链路，请在配对后的私聊中发送一句话，等待 Bot 答复。
+Click **Test connection** to check the WeCom connection, Orca Bot and local MCP callback. Send a message in WeCom to exercise the full conversation path.
 
-在 **连接设置** 管理成员和群聊。右上角的设置按钮可切换自动连接，查看端口、网关、超时和文件保留策略。
+Open **Connection settings** to manage member and group access. The settings button controls auto-connect and shows the port, gateway, timeouts and file retention.
 
-## 谁可以提问
+## Who can ask
 
-所有者和单独邀请的成员可以私聊或在群内 @ 机器人。只通过群聊获得授权的成员可以在该群提问，回答自己任务的普通追问。可从最近成员、群聊中选择，或填写对应的 userid 和 chatid。
+The owner and individually invited members can ask questions privately or mention the bot in a group. Members granted access only through a group can ask within that group and answer follow-ups for their own tasks. Select recent members or groups, or enter their user IDs and chat IDs.
 
-![BotRelay 成员和群聊设置](images/permissions.png)
+![Member and group access](images/permissions.png)
 
-只邀请可信成员。Bot 使用本机配置的工具。工具授权和 Orca 原生问答需要到 Orca 中确认。Bot 可通过 `wecom_ask` 在原会话发起普通追问，请按提示点选、回复编号或发送附件。
+Invite trusted people because the Bot uses tools configured on the local machine. Handle Orca's native approvals and questions in Orca. A Bot can ask ordinary questions through `wecom_ask` in the original conversation, where the requester can select options, send numbered replies or attach a file.
 
-## 从旧版升级
+## Upgrading older releases
 
-建议在队列空闲时升级。沿用插件 ID `wecom-connector` 和原有存储目录，保留已有连接、所有者与成员配置。同一 Bot 上已正确注册的旧 MCP 工具可以继续使用。不要同时运行两个连接相同机器人的插件实例。
+Upgrade while the queues are idle. Existing installations retain the `wecom-connector` plugin ID, storage directory, connections, owners and member access. Correctly registered legacy MCP tools continue to work. Avoid running two instances with the same WeCom bot.
 
-旧版自动化、触发器和自定义提示词不会被改写。新任务通过本机 CLI 直接派发，原自动化里的自定义提示词不会继续生效。验证新链路后，可以在 Orca 删除已不使用的专用自动化和 Webhook。旧地址不会再被读取，删除连接时会清理对应的旧密钥。
+Legacy automations, triggers and custom prompts remain untouched. New requests use the local CLI directly, so old automation prompts no longer run. After verifying the new connection, you can remove unused dedicated automations and Webhooks in Orca. Removing the connection also clears the old saved Webhook secret.
 
-## 对话体验
+## Conversations and files
 
-- **跟进任务**。同一会话按顺序处理，不同会话可并行。排队期间可取消。派发后点 **取消或停止接收** 将停止本次回复，后台任务仍可能继续。如需中断执行，请在 Orca 中停止。
-- **补充信息**。Bot 追问支持单选、多选、文字和附件。群里由发起人 @ 机器人回复，也可以引用原消息。其他成员的新问题会单独排队。新连接按会话保留最近 16 轮历史，共享约 3.2 万字符的上下文预算。
-- **收发文件**。同一条入站消息的附件共享 200 MiB 本机预算。发送文件每个最多 20 MiB，超过 10 MiB 的图片改发文件。一次返回多个文件时，若部分文件失效，正文和有效文件照常发送，未发送的文件按序号提示。超过流式回复预算的长文优先发送 `reply.md` 和预览，附件无法发送时改为分段文字。
-- **超时**。如果 Bot 没有调用完成工具，超过无进展时限后插件会提醒你到 Orca 查看任务。请先核对执行状态再重试。
-- **断线恢复**。自动重连后继续处理队列，重启时恢复已保存的请求与待发送结果。遇到网络中断且未收到确认时，重试可能产生重复消息。已派发的任务不会因插件重启而被主动重复派发。
+- Requests in each chat run sequentially. Separate chats can run concurrently. Cancel requests while queued. Once dispatched, **Cancel or stop receiving** stops receiving the reply. To interrupt the actual running task, stop it in Orca.
+- Follow-up questions support single or multiple selections, text and attachments. In a group, the requester can respond by mentioning the bot or quoting the original message. Other members' messages are queued separately. Each chat retains up to 16 recent turns within a 32,768-character budget.
+- Incoming attachments share a 200 MiB local budget per message. Outgoing files have a 20 MiB per-file limit, with images over 10 MiB sent as files. Valid files and text can still be sent if some attachments become unavailable. Long answers use a Markdown attachment and preview where possible, with segmented text as a fallback.
+- If the Bot omits its completion callback and the inactivity timeout expires, check the actual task in Orca before retrying.
+- After a reconnect or restart, saved requests and pending replies resume. Network failures during delivery can produce duplicate messages. Already dispatched requests are not actively resubmitted after a restart.
 
-[查看与 Orca 原生飞书连接器的逐项对照和验收步骤](feishu-parity.md)
+[Compare with Orca's native Feishu connector](feishu-parity.md).
 
-## 数据流与隐私
+## Data flow and privacy
 
-完整的数据流图、外部网络请求、存储位置和保留策略见 [隐私与数据流](../PRIVACY.md)，漏洞报告方式见 [安全政策](../SECURITY.md)。
+See [Privacy and data flow](../PRIVACY.md) for the diagram, external endpoints, storage and retention details. Report vulnerabilities through the [security policy](../SECURITY.md).
 
-每次请求由本机 Orca CLI 在指定 Bot 上创建独立会话。派发内容只包含固定的工具说明和随机请求编号。Bot 通过 `wecom_read_request` 读取正文、引用、历史和附件信息，通过 MCP 工具发回进度与结果。插件按请求编号把答复送回原会话。Bot 和模型服务仍会按你的配置处理内容。
+## Troubleshooting
 
-插件使用 `trusted-worker` 在本机运行 Node.js 进程，具备文件和网络访问能力。Bot Secret 使用 Orca 插件密钥存储。消息、队列、历史和文件都应按敏感数据保护。
-
-- MCP 回调只监听 `127.0.0.1`，使用插件生成的访问令牌。默认目录为 `~/.orca-wecom-connector/`。
-- 本次请求只能发送自己的入站附件或专属 `outbox` 中的文件。入站附件默认保留 7 天，发送文件默认保留 3 天，两类目录分别按 200 MiB 预算清理。活动任务引用的文件受保护。
-- 在面板底部 **运行日志** 中点击 **复制诊断** 获取脱敏信息。分享前请核对内容，不要附上配对码或 Secret。
-
-### 卸载清理
-
-等任务完成，在面板删除连接。到 Bot 工具设置移除仅供此插件使用的 `botrelay` 或旧版 `wecom-connector` 工具。卸载插件后，确认不再需要本地文件，再删除 `~/.orca-wecom-connector/`。该目录包括 `mcp-bridge.mjs`、`runtime.json`、接收目录 `attachments/`、发件目录 `outbox/` 和可能存在的队列目录 `pending/`。
-
-## 常见问题
-
-| 现象 | 处理方法 |
+| Symptom | Resolution |
 | --- | --- |
-| 扫码窗口显示过期 | 点击 **重新生成**，只扫描当前窗口里的二维码。 |
-| 连接显示“已在别处连接” | 检查其他电脑或调试实例是否登录了同一个机器人。断开另一个实例后再点击 **连接**。 |
-| 显示“认证失败” | 核对 BotID 和 API 模式。若 Secret 已重置，在 **连接设置 → 更新机器人 Secret** 中输入新值，点击 **验证并更新**。验证时会短暂重连，验证失败保留原凭证。 |
-| 没有收到答复 | 先运行 **测试连接**，然后在 Orca 中查看对应 Bot 的新会话，确认工具可用并已完成需要的授权。 |
-| 无法勾选多项 | 按消息提示回复编号，多个选项用逗号分隔。 |
+| Expired QR code | Regenerate the code and scan the current one. |
+| Connected elsewhere | Disconnect any other computer or development instance using the same bot, then reconnect. |
+| Authentication failed | Verify BotID and API mode. If the Secret was reset, use **Connection settings → Update bot Secret → Verify and update**. A failed verification keeps the previous credential. |
+| No reply | Run **Test connection**, then check the Bot's new chat and tool approvals in Orca. |
+| Cannot select multiple options | Follow the message instructions and reply with comma-separated indices. |
 
-## 设置
+## Settings
 
-在 **Settings → Plugins → BotRelay** 中调整。
+Open **Settings → Plugins → BotRelay**.
 
-| 设置 | 默认值 | 用途 |
+| Setting | Default | Purpose |
 | --- | --- | --- |
-| `gatewayUrl` | 空 | 使用 `wss://openws.work.weixin.qq.com`，私有部署可指定网关 |
-| `callbackPort` | `0` | 由系统分配本机端口，更改后重启插件 |
-| `requestTimeoutSec` | `540` | 任务无进展时停止等待，范围 60 至 86,400 秒 |
-| `askTimeoutSec` | `300` | 等待普通追问回复的时限，范围 30 至 86,400 秒 |
-| `queueConcurrency` | `3` | 每条连接可并行处理的会话数，最小为 1，同一会话始终串行 |
-| `pushProgress` | `true` | 向企微反馈任务进度 |
-| `autoConnect` | `true` | 插件启动时自动连接 |
-| `groupWelcome` | 空 | 收到当天首次进入私聊的 `enter_chat` 事件时发送欢迎语，空值表示关闭 |
+| `gatewayUrl` | Empty | Default WSS gateway or an explicitly configured custom gateway |
+| `callbackPort` | 0 | OS-assigned loopback port. Restart the worker after changing it |
+| `requestTimeoutSec` | 540 | Stop waiting after inactivity (60–86,400 seconds) |
+| `askTimeoutSec` | 300 | Follow-up reply timeout (30–86,400 seconds) |
+| `queueConcurrency` | 3 | Maximum concurrent chats per connection (minimum 1) |
+| `pushProgress` | true | Send task progress to WeCom |
+| `autoConnect` | true | Connect saved bots on worker startup |
+| `groupWelcome` | Empty | Optional daily private-chat welcome |
 
-## 本地开发
+## Local development
 
-项目使用 Node.js 内置模块，无需安装 npm 依赖。以下命令在仓库根目录运行。
+The plugin uses Node.js built-in modules and requires no npm dependencies.
 
 ```sh
-node --test tests/*.test.mjs
+node --test "tests/*.test.mjs"
 orca plugin validate .
 orca plugin test .
 node bench/perf.mjs 300
 node bench/perf.mjs 100 --slow-ack=100
 ```
 
-在 Orca 开发环境中加载当前源码并打开面板。首次加载时请核对插件权限。避免让两个实例同时使用同一机器人。
+Load the source as a development plugin and check its permission prompt.
 
 ```sh
 orca plugin dev load .
 orca plugin open local.wecom-connector --panel connectors
 ```
 
-`main.mjs` 负责插件生命周期与消息路由，`lib/` 提供企微协议、队列和 Orca 适配，`scripts/mcp-bridge.mjs` 实现本机 MCP 工具，`panel/index.html` 提供侧边栏。
+`main.mjs` handles plugin lifecycle and routing. `lib/` contains the WeCom protocol, queue and Orca adapter. `scripts/mcp-bridge.mjs` implements the local MCP tools. `panel/index.html` contains the sidebar interface and translations.
 
-## 许可证
+## License
 
-本项目采用 [Apache License 2.0](../LICENSE)。`lib/qrcode.mjs` 包含 [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 的 MIT 许可代码，保留上游版权声明。文档和插件展示页中的截图使用模拟数据。
+[Apache License 2.0](../LICENSE). The MIT-licensed [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) is included in `lib/qrcode.mjs` with its original copyright notice. Screenshots use demonstration data.

@@ -1,4 +1,4 @@
-// 测试用假 WebSocket：自动应答 subscribe 与所有带 req_id 的请求。
+// Fake WebSocket for tests: acknowledges subscribe and all requests with req_id.
 export async function pairOwner(bridge, rt, userid = 'u1') {
   const { pairingCode } = (await bridge.snapshot()).connections.find((c) => c.id === rt.meta.id);
   if (!pairingCode) throw new Error('missing pairing code');
@@ -11,7 +11,7 @@ export async function pairOwner(bridge, rt, userid = 'u1') {
 
 export class FakeSocket {
   static instances = [];
-  /** >0 时为每个回执模拟网络延迟（基准测试用）。 */
+  /** Positive values simulate ACK latency in benchmarks. */
   static ackDelayMs = 0;
 
   constructor(url) {

@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "wecom-connector",
   "name": "BotRelay",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "Third-party WeCom plugin for Orca. Connect a bot by QR code, share files, follow progress and answer questions directly in chat.",
   "author": {
     "name": "Dingchang-Wang",
@@ -29,44 +29,44 @@
     "commands": [
       {
         "id": "wecom.status",
-        "title": "BotRelay · 显示状态"
+        "title": "BotRelay · Show status"
       },
       {
         "id": "wecom.connect",
-        "title": "BotRelay · 连接所有已绑定机器人"
+        "title": "BotRelay · Connect saved bots"
       },
       {
         "id": "wecom.disconnect",
-        "title": "BotRelay · 断开所有连接"
+        "title": "BotRelay · Disconnect all"
       },
       {
         "id": "wecom.diagnostics",
-        "title": "BotRelay · 导出脱敏诊断信息"
+        "title": "BotRelay · Export redacted diagnostics"
       }
     ],
     "statusBarItems": [
       {
         "id": "wecom-status",
-        "text": "BotRelay · 离线",
+        "text": "BotRelay · 0/0",
         "icon": "bot",
         "tone": "neutral",
-        "tooltip": "打开 BotRelay 连接面板",
+        "tooltip": "Open BotRelay connections",
         "command": "wecom.status"
       }
     ],
     "settings": [
       {
         "key": "gatewayUrl",
-        "title": "长连接网关地址",
-        "description": "私有部署企业的长连接地址；留空使用默认 wss://openws.work.weixin.qq.com。必须以 ws:// 或 wss:// 开头。",
+        "title": "WebSocket gateway",
+        "description": "Custom WebSocket gateway URL. Leave blank to use wss://openws.work.weixin.qq.com. Must start with ws:// or wss://.",
         "type": "string",
         "default": "",
         "placeholder": "wss://openws.work.weixin.qq.com"
       },
       {
         "key": "callbackPort",
-        "title": "本地回调端口",
-        "description": "Bot 回传使用的 127.0.0.1 端口，0 表示由系统分配。改动后重启插件 worker 生效。",
+        "title": "Local callback port",
+        "description": "Loopback port (127.0.0.1) for Bot callbacks. Use 0 to let the OS choose. Restart the plugin worker after changing it.",
         "type": "integer",
         "default": 0,
         "minimum": 0,
@@ -74,8 +74,8 @@
       },
       {
         "key": "requestTimeoutSec",
-        "title": "任务无进展超时（秒）",
-        "description": "超过设定时间未收到 Bot 进度或结果时停止等待。普通追问按单独的等待时限处理，Orca 中的任务仍可能继续。",
+        "title": "Request inactivity timeout (seconds)",
+        "description": "Stop waiting when a task has no progress for this duration. Follow-up questions use a separate timeout. A task may continue running in Orca.",
         "type": "integer",
         "default": 540,
         "minimum": 60,
@@ -83,8 +83,8 @@
       },
       {
         "key": "askTimeoutSec",
-        "title": "提问等待超时（秒）",
-        "description": "Bot 通过 wecom_ask 向用户提问后，等待回复的最长时间。",
+        "title": "Follow-up timeout (seconds)",
+        "description": "Maximum wait for the user to answer a wecom_ask question.",
         "type": "integer",
         "default": 300,
         "minimum": 30,
@@ -92,34 +92,34 @@
       },
       {
         "key": "queueConcurrency",
-        "title": "每条连接的在途并发",
-        "description": "同一会话按顺序执行，不同会话可并行。默认 3，可按电脑性能与 Bot 配额调整。",
+        "title": "Concurrent requests per connection",
+        "description": "Requests within each chat run in sequence. Different chats can run concurrently. Default 3.",
         "type": "integer",
         "default": 3,
         "minimum": 1
       },
       {
         "key": "pushProgress",
-        "title": "把进度推到企微",
-        "description": "开启后，Bot 调用 wecom_report_progress 会把进度实时更新到企微消息。",
+        "title": "Send progress to WeCom",
+        "description": "Show live progress when the Bot calls wecom_report_progress.",
         "type": "boolean",
         "default": true
       },
       {
         "key": "autoConnect",
-        "title": "启动时自动连接",
-        "description": "插件 worker 启动后自动连接所有已保存凭证的连接。",
+        "title": "Connect on startup",
+        "description": "Connect all saved bots when the plugin worker starts.",
         "type": "boolean",
         "default": true
       },
       {
         "key": "groupWelcome",
-        "title": "私聊欢迎语",
-        "description": "用户当天首次进入机器人私聊时，收到 enter_chat 事件后自动回复。留空则不发。",
+        "title": "Private chat welcome",
+        "description": "Optional reply when a user first opens a private chat with the bot each day. Leave blank to disable.",
         "type": "string",
         "default": "",
         "multiline": true,
-        "placeholder": "你好，我是 Orca Bot 助手，直接发文本即可。"
+        "placeholder": "Hello, I am your Orca Bot. Send me a message to get started."
       }
     ]
   },

@@ -1,5 +1,5 @@
 <!-- BotRelay（Orca html panel fragment）。
-     所有网络与敏感操作都在 worker 里；面板只通过 orca.plugin.request / orca.plugin.on 通信。 -->
+     Network and sensitive operations run in the worker. The panel uses orca.plugin.request and orca.plugin.on. -->
 <meta charset="utf-8">
 <style>
   :root{
@@ -290,69 +290,69 @@
   <header class="page-header">
     <span class="brand" aria-hidden="true"></span>
     <h1>BotRelay</h1>
-    <span id="topStatus" class="pill" aria-live="polite">加载中…</span>
+    <span id="topStatus" class="pill" aria-live="polite"><span data-i18n="加载中…">Loading…</span></span>
     <span class="spacer"></span>
     <div class="toolbar">
-      <button class="tool" id="btnRefresh" data-icon="refresh" title="刷新" aria-label="刷新"></button>
-      <button class="tool" id="btnSettings" data-icon="settings" title="插件设置" aria-label="插件设置" aria-expanded="false" aria-controls="settingsPanel"></button>
+      <button class="tool" id="btnRefresh" data-icon="refresh" title="Refresh" data-i18n-title="刷新" aria-label="Refresh" data-i18n-aria-label="刷新"></button>
+      <button class="tool" id="btnSettings" data-icon="settings" title="Plugin settings" data-i18n-title="插件设置" aria-label="Plugin settings" data-i18n-aria-label="插件设置" aria-expanded="false" aria-controls="settingsPanel"></button>
     </div>
   </header>
 
-  <section class="settings" id="settingsPanel" aria-label="插件设置" hidden>
-    <label class="switch-label">启动时自动连接<input type="checkbox" id="autoReconnect"></label>
+  <section class="settings" id="settingsPanel" aria-label="Plugin settings" data-i18n-aria-label="插件设置" hidden>
+    <label class="switch-label"><span data-i18n="启动时自动连接">Connect on startup</span><input type="checkbox" id="autoReconnect"></label>
     <dl id="topMeta"></dl>
-    <div id="storagePolicy"><strong>文件自动清理</strong><div class="storage-copy"></div></div>
+    <div id="storagePolicy"><strong><span data-i18n="文件自动清理">Automatic file cleanup</span></strong><div class="storage-copy"></div></div>
   </section>
 
-  <section class="metrics" id="metrics" aria-label="任务概览" hidden>
-    <div class="metric"><span class="symbol" data-icon="activity"></span><b id="metricActive">0</b><small>处理中</small></div>
-    <div class="metric"><span class="symbol" data-icon="list"></span><b id="metricQueued">0</b><small>排队中</small></div>
-    <div class="metric" title="等待发起人回答的问题"><span class="symbol" data-icon="message"></span><b id="metricPending">0</b><small>待回复</small></div>
+  <section class="metrics" id="metrics" aria-label="Task overview" data-i18n-aria-label="任务概览" hidden>
+    <div class="metric"><span class="symbol" data-icon="activity"></span><b id="metricActive">0</b><small><span data-i18n="处理中">Active</span></small></div>
+    <div class="metric"><span class="symbol" data-icon="list"></span><b id="metricQueued">0</b><small><span data-i18n="排队中">Queued</span></small></div>
+    <div class="metric" title="Questions awaiting a reply" data-i18n-title="等待发起人回答的问题"><span class="symbol" data-icon="message"></span><b id="metricPending">0</b><small><span data-i18n="待回复">Awaiting reply</span></small></div>
   </section>
 
   <div class="section-head" id="connectionsHeader" hidden>
-    <h2>我的连接</h2>
+    <h2><span data-i18n="我的连接">My connections</span></h2>
     <span id="listHint" class="counter"></span>
     <span class="spacer"></span>
-    <button id="btnAdd" class="primary" aria-expanded="false" aria-controls="bindCard" data-icon="plus">添加连接</button>
+    <button id="btnAdd" class="primary" aria-expanded="false" aria-controls="bindCard" data-icon="plus"><span data-i18n="添加连接">Add connection</span></button>
   </div>
-  <section class="card bind-card" id="bindCard" aria-label="添加连接" hidden>
+  <section class="card bind-card" id="bindCard" aria-label="Add connection" data-i18n-aria-label="添加连接" hidden>
     <div class="welcome" id="welcome">
       <div>
-        <h2>连接第一个机器人</h2>
-        <p class="hint">用企业微信扫码，再私聊机器人完成配对。</p>
+        <h2><span data-i18n="连接第一个机器人">Connect your first bot</span></h2>
+        <p class="hint"><span data-i18n="用企业微信扫码，再私聊机器人完成配对。">Scan with WeCom, then pair in a private chat with the bot.</span></p>
       </div>
       <img id="welcomeArt" alt="" hidden>
     </div>
     <div class="row bot-line">
-      <label for="botSelect">选择 Orca Bot</label>
+      <label for="botSelect"><span data-i18n="选择 Orca Bot">Select Orca Bot</span></label>
       <span class="spacer"></span>
       <span class="small muted" id="botHint"></span>
     </div>
     <div class="bind-row">
       <div class="picker"><select id="botSelect" disabled></select><span data-icon="down"></span></div>
-      <button id="btnQrStart" class="primary" data-icon="qr" disabled>扫码绑定</button>
+      <button id="btnQrStart" class="primary" data-icon="qr" disabled><span data-i18n="扫码绑定">Scan QR code</span></button>
     </div>
     <div id="bindErr" class="err" role="alert"></div>
     <details class="manual" id="manualCard">
-      <summary>已有机器人？手动填写凭证<span data-icon="down" class="chevron"></span></summary>
+      <summary><span data-i18n="已有机器人？手动填写凭证">Already have a bot? Enter credentials</span><span data-icon="down" class="chevron"></span></summary>
       <div class="form-grid">
-        <div><label for="mName">连接名称（可选）</label><input id="mName" placeholder="默认使用 Orca Bot 名称"></div>
-        <div><label for="mBotId">BotID</label><input id="mBotId" placeholder="企微工作台里的机器人 ID"></div>
-        <div class="full"><label for="mSecret">Secret</label><input id="mSecret" type="password" autocomplete="off" placeholder="只在本地加密保存"></div>
+        <div><label for="mName"><span data-i18n="连接名称（可选）">Connection name (optional)</span></label><input id="mName" placeholder="Defaults to the Orca Bot name" data-i18n-placeholder="默认使用 Orca Bot 名称"></div>
+        <div><label for="mBotId">BotID</label><input id="mBotId" placeholder="Bot ID from WeCom" data-i18n-placeholder="企微工作台里的机器人 ID"></div>
+        <div class="full"><label for="mSecret">Secret</label><input id="mSecret" type="password" autocomplete="off" placeholder="Stored locally in encrypted storage" data-i18n-placeholder="只在本地加密保存"></div>
       </div>
-      <div class="actions"><button id="btnManualSave" disabled>添加并连接</button></div>
+      <div class="actions"><button id="btnManualSave" disabled><span data-i18n="添加并连接">Add and connect</span></button></div>
       <div id="manualErr" class="err" role="alert"></div>
     </details>
   </section>
-  <section id="connections" aria-label="我的连接"><div id="connList"></div></section>
+  <section id="connections" aria-label="My connections" data-i18n-aria-label="我的连接"><div id="connList"></div></section>
 
   <details class="log-panel" id="logPanel">
-    <summary><span data-icon="terminal"></span>运行日志<span class="spacer"></span><span class="small">已脱敏</span><span data-icon="down" class="chevron"></span></summary>
+    <summary><span data-icon="terminal"></span><span data-i18n="运行日志">Activity log</span><span class="spacer"></span><span class="small"><span data-i18n="已脱敏">Redacted</span></span><span data-icon="down" class="chevron"></span></summary>
     <div class="logs" id="logs" tabindex="0"></div>
     <div class="actions">
-      <button id="btnLogs" data-icon="refresh">刷新日志</button>
-      <button id="btnDiagnostics" data-icon="copy" title="复制脱敏诊断 JSON">复制诊断</button>
+      <button id="btnLogs" data-icon="refresh"><span data-i18n="刷新日志">Refresh log</span></button>
+      <button id="btnDiagnostics" data-icon="copy" title="Copy redacted diagnostic JSON" data-i18n-title="复制脱敏诊断 JSON"><span data-i18n="复制诊断">Copy diagnostics</span></button>
     </div>
   </details>
 </main>
@@ -361,9 +361,9 @@
   <div class="dialog">
     <div class="dialog-head">
       <span data-icon="qr"></span>
-      <b id="qrTitle">连接企业微信</b>
+      <b id="qrTitle"><span data-i18n="连接企业微信">Connect WeCom</span></b>
       <span class="spacer"></span>
-      <button id="qrCloseX" class="tool" data-icon="close" title="关闭" aria-label="关闭"></button>
+      <button id="qrCloseX" class="tool" data-icon="close" title="Close" data-i18n-title="关闭" aria-label="Close" data-i18n-aria-label="关闭"></button>
     </div>
     <div class="dialog-body" id="qrBody"></div>
     <div class="dialog-foot" id="qrFoot"></div>
@@ -377,6 +377,299 @@
   var api = (typeof orca !== 'undefined' && orca) ? orca : (window.orca || null);
   var plugin = api && api.plugin ? api.plugin : null;
   var demo = !plugin || typeof plugin.request !== 'function';
+
+
+  // Orca supplies its UI locale before running the panel. English is the fallback.
+  var translations = Object.freeze({
+    " · 已绑定 ": " · Connections: ",
+    " 个": "",
+    " 个可选": " available",
+    " 任务权限": " Task permissions",
+    " 分 ": "m ",
+    " 前私聊机器人发送，仅限一次。请勿发到群里。": ". It works once. Keep it out of groups.",
+    " 后可重新生成。": " — available to regenerate.",
+    " 在线": " online",
+    " 天，限额 ": " days, up to ",
+    " 已连接": " connected",
+    " 秒": "s",
+    "[Engineering Bot] 入队 req_demo… · single:demo-user · 排队 0": "[Engineering Bot] Queued req_demo… · single:demo-user · queue 0",
+    "[Engineering Bot] 已连接企业微信长连接网关（机器人 wecom…）": "[Engineering Bot] Connected to WeCom gateway (bot wecom…)",
+    "上次检查 · ": "Last check · ",
+    "仅本次运行生效，请在 Orca 插件设置中修改": "Applies to this session only. Change it in Orca plugin settings.",
+    "企业微信机器人": "WeCom bot",
+    "保存失败": "Could not save",
+    "保存失败，请在 Orca 插件设置中修改 autoConnect": "Could not save. Change autoConnect in Orca plugin settings.",
+    "保存设置": "Save settings",
+    "关闭": "Close",
+    "删除失败": "Could not delete",
+    "删除连接": "Delete connection",
+    "删除连接将清除本地凭证、队列和历史。": "Deleting the connection removes its local credentials, queue and history.",
+    "剩余 ": "Remaining ",
+    "发送的文件保留 ": "Outgoing files: ",
+    "取消": "Cancel",
+    "受邀成员": "Invited members",
+    "只邀请可信成员。Bot 会使用本机配置的工具。普通追问在企微回答，工具授权和原生问答请在 Orca 中处理。": "Invite trusted members only. The Bot uses tools configured on this computer. Reply to follow-up questions in WeCom. Handle tool approvals and native questions in Orca.",
+    "回调端口": "Callback port",
+    "在浏览器打开": "Open in browser",
+    "在线": "Online",
+    "处理中 ": "Active ",
+    "复制失败，请手动选择": "Copy failed. Select the text manually.",
+    "复制指令": "Copy command",
+    "复制链接": "Copy link",
+    "失败": "Failed",
+    "完成": "Done",
+    "已保存": "Saved",
+    "已保存启动时连接设置": "Auto-connect preference saved",
+    "已删除": "Deleted",
+    "已刷新": "Refreshed",
+    "已复制": "Copied",
+    "已生成新配对码": "New pairing code generated",
+    "已解除绑定，请重新配对": "Owner unlinked. Pair again.",
+    "并发数": "Generated",
+    "待回复 ": "Awaiting reply ",
+    "待连接": "Not connected",
+    "待送达 ": "Awaiting delivery ",
+    "待配对": "Awaiting pairing",
+    "成员 userid，用逗号或换行分隔": "Member user IDs, separated by commas or newlines",
+    "所有者": "Owner",
+    "所有者和受邀成员可提问、回答追问、取消排队或停止接收回复。": "The owner and invited members can ask questions, answer follow-ups, cancel queued tasks or stop receiving replies.",
+    "扫码会话已失效": "QR session expired",
+    "扫码成功，正在自动完成配置…": "Scan successful. Setting up the connection…",
+    "扫码链接，请勿分享": "QR link. Keep it private.",
+    "按提示创建 API 模式智能机器人，连接到": "Follow the steps to create an API-mode smart bot and connect it to",
+    "授权群聊": "Allowed groups",
+    "排队中 ": "Queued ",
+    "接收的附件保留 ": "Incoming attachments: ",
+    "插件版本": "Plugin version",
+    "操作失败：": "Operation failed: ",
+    "收起": "Collapse",
+    "收起设置": "Hide settings",
+    "断开": "Disconnect",
+    "新 Secret": "New Secret",
+    "无法打开浏览器": "Could not open browser",
+    "无法打开浏览器：": "Could not open browser: ",
+    "无法获取检查结果": "Could not retrieve check results",
+    "无法读取 Orca Bot 列表": "Could not load Orca Bots",
+    "无法读取状态": "Could not load status",
+    "旧连接需先用配对码验证当前所有者。 ": "Verify the existing owner with a new pairing code. ",
+    "暂无日志": "No logs yet",
+    "暂无活动": "No activity",
+    "更新失败": "Update failed",
+    "更新机器人 Secret": "Update bot Secret",
+    "最后活动": "Last activity",
+    "最近成员": "Recent members",
+    "最近群聊": "Recent groups",
+    "未关联 Orca Bot": "No linked Orca Bot",
+    "未启动": "Not running",
+    "未能更新配对设置": "Could not update pairing",
+    "本机直连 · MCP": "Local connection · MCP",
+    "机器人 Secret 已更新": "Bot Secret updated",
+    "正在删除…": "Deleting…",
+    "正在检查…": "Checking…",
+    "正在生成二维码…": "Generating QR code…",
+    "正在连接…": "Connecting…",
+    "正在配置…": "Setting up…",
+    "测试连接": "Test connection",
+    "添加失败": "Could not add connection",
+    "添加并连接": "Add and connect",
+    "添加连接": "Add connection",
+    "生成二维码失败": "Could not generate QR code",
+    "生成配对码": "Generate pairing code",
+    "用企业微信扫一扫": "Scan with WeCom",
+    "确认删除": "Confirm deletion",
+    "确认解除": "Confirm unlink",
+    "私聊配对": "Private pairing",
+    "等待扫码…": "Waiting for scan…",
+    "等待扫码…（预览模式）": "Waiting for scan… (preview)",
+    "网关": "Gateway",
+    "群 chatid，用逗号或换行分隔": "Group chat IDs, separated by commas or newlines",
+    "群成员可 @ 机器人提问并回答自己任务的普通追问。群授权不包含取消任务或停止接收的权限。": "Group members can mention the bot and answer follow-ups for their own tasks. Group access does not allow task cancellation or stopping replies.",
+    "脱敏诊断信息": "Redacted diagnostics",
+    "自动配置未完成": "Setup incomplete",
+    "解除所有者": "Unlink owner",
+    "解除绑定会停止接收当前回复，清空成员和群聊授权。之后需重新配对。": "Unlinking stops receiving current replies and clears member and group access. You will need to pair again.",
+    "请先在 Orca 中创建 Bot，再刷新": "Create a Bot in Orca, then refresh.",
+    "请先私聊机器人完成配对。": "Pair with the bot in a private chat.",
+    "请先选择一个 Orca Bot": "Select an Orca Bot first.",
+    "请在 ": "Send the command in a private chat before ",
+    "请求超时": "Request timeout",
+    "请稍候，不要关闭此窗口…": "Please wait and keep this window open…",
+    "请输入新 Secret": "Enter the new Secret",
+    "请验证当前所有者。 ": "Verify the existing owner. ",
+    "读取 Orca Bot 列表失败": "Could not load Orca Bots",
+    "谁可以提问": "Who can ask",
+    "跳过": "Skipped",
+    "输入新 Secret": "Enter new Secret",
+    "运行中 · 已连接 2 个": "Running · 2 connected",
+    "返回连接列表": "Back to connections",
+    "还没有 Orca Bot": "No Orca Bots yet",
+    "连接": "Connect",
+    "连接名称": "Connection name",
+    "连接设置": "Connection settings",
+    "通过": "Passed",
+    "配对成功，可以开始提问了。": "Pairing complete. You can ask questions now.",
+    "配对指令": "Pairing command",
+    "配对码已失效": "Pairing code expired",
+    "配对码已失效，请在连接列表重新生成。": "The pairing code expired. Generate a new one in the connection list.",
+    "配置已保存，请在连接列表查看私聊配对指令": "Connection saved. Find the private pairing command in the connection list.",
+    "重新扫码": "Scan again",
+    "重新生成": "Regenerate",
+    "验证中…": "Verifying…",
+    "验证并更新": "Verify and update",
+    "验证当前所有者": "Verify current owner",
+    "验证所有者": "Verify owner",
+    "验证时会短暂重连当前机器人，验证通过后保存。原有配置和任务会保留。": "Verification briefly reconnects the bot and saves the new Secret if it succeeds. Existing settings and tasks are preserved.",
+    "默认": "Default",
+    "加载中…": "Loading…",
+    "刷新": "Refresh",
+    "插件设置": "Plugin settings",
+    "启动时自动连接": "Connect on startup",
+    "文件自动清理": "Automatic file cleanup",
+    "任务概览": "Task overview",
+    "处理中": "Active",
+    "排队中": "Queued",
+    "等待发起人回答的问题": "Questions awaiting a reply",
+    "待回复": "Awaiting reply",
+    "我的连接": "My connections",
+    "连接第一个机器人": "Connect your first bot",
+    "用企业微信扫码，再私聊机器人完成配对。": "Scan with WeCom, then pair in a private chat with the bot.",
+    "选择 Orca Bot": "Select Orca Bot",
+    "扫码绑定": "Scan QR code",
+    "已有机器人？手动填写凭证": "Already have a bot? Enter credentials",
+    "连接名称（可选）": "Connection name (optional)",
+    "默认使用 Orca Bot 名称": "Defaults to the Orca Bot name",
+    "企微工作台里的机器人 ID": "Bot ID from WeCom",
+    "只在本地加密保存": "Stored locally in encrypted storage",
+    "运行日志": "Activity log",
+    "已脱敏": "Redacted",
+    "刷新日志": "Refresh log",
+    "复制脱敏诊断 JSON": "Copy redacted diagnostic JSON",
+    "复制诊断": "Copy diagnostics",
+    "连接企业微信": "Connect WeCom",
+    "离线": "Offline",
+    "连接中": "Connecting",
+    "认证失败": "Authentication failed",
+    "重连中": "Reconnecting",
+    "已在别处连接": "Connected elsewhere",
+    "缺少 BotID 或 Secret，请重新扫码绑定": "BotID or Secret is missing. Scan a new QR code to reconnect.",
+    "网关连接失败": "Gateway connection failed",
+    "无法读取本地队列，请检查存储后重启插件。": "Could not read the local queue. Check storage and restart the plugin.",
+    "运行中 · 未连接": "Running · disconnected",
+    "运行中 · 还没有连接": "Running · no connections",
+    "企业微信": "WeCom",
+    "长连接在线": "WebSocket online",
+    "未连接，请先连接机器人": "Disconnected. Connect the bot first.",
+    "可用": "Available",
+    "工具已注册，本机回调正常": "Tools registered, local callback working",
+    "找不到关联的 Bot": "Linked Bot not found",
+    "已暂停，请在 Orca 恢复": "Paused. Resume in Orca.",
+    "无法读取 Bot 状态": "Could not read Bot status",
+    "无法验证工具或本机回调": "Could not verify tools or local callback",
+    "本机回调服务未就绪": "Local callback service is unavailable",
+    "回调配置已失效，请重启插件": "Callback configuration expired. Restart the plugin.",
+    "本机 MCP 脚本不可用": "Local MCP script unavailable",
+    "请检查 Bot 的 BotRelay 工具配置": "Check the BotRelay tool configuration on the Bot",
+    "本机回调验证失败": "Local callback verification failed",
+    "连接检查通过": "Connection check passed",
+    "连接不存在": "Connection not found",
+    "正在更新 Secret，请稍后重试。": "Secret update in progress. Try again shortly.",
+    "正在保存连接设置，请稍后重试。": "Saving connection settings. Try again shortly.",
+    "已绑定所有者，请先在本机解除绑定。": "An owner is already paired. Unlink the owner in Orca first.",
+    "每小时最多生成 3 个配对码，请稍后再试。": "You can generate up to three pairing codes per hour. Try again later.",
+    "保存失败，请重试。": "Could not save. Try again.",
+    "请选择一个有效的 Orca Bot": "Select a valid Orca Bot",
+    "请选择一个 Orca Bot": "Select an Orca Bot",
+    "请填写 BotID": "Enter BotID",
+    "请填写 Secret": "Enter Secret",
+    "扫码已取消。": "QR pairing canceled.",
+    "扫码会话不存在或已过期，请重新生成二维码。": "The QR session is missing or expired. Generate a new code.",
+    "二维码已过期（5 分钟），请重新生成。": "The QR code expired after five minutes. Generate a new one.",
+    "二维码已过期，请重新生成。": "The QR code expired. Generate a new one.",
+    "扫码成功，正在完成配置…": "Scan successful. Completing setup…",
+    "已扫码，请在企微里确认…": "Scanned. Confirm in WeCom…",
+    "扫码失败，请重新生成。": "Scan failed. Generate a new code.",
+    "配置已保存，正在等待企业微信认证…": "Connection saved. Waiting for WeCom authentication…",
+    "已连接，请在企微中私聊配对": "Connected. Pair in a private WeCom chat.",
+    "配置已经保存，但企微尚未上线。请关闭此窗口，在连接列表查看状态并重试。": "The connection was saved, but WeCom is offline. Close this window and retry from the connection list.",
+    "扫码结果已过期，请重新生成二维码。": "The QR result expired. Generate a new code.",
+    "已取消绑定。": "Binding canceled.",
+    "缺少企业微信机器人凭证。": "WeCom bot credentials are missing.",
+    "本机 MCP 回调服务未就绪，请检查日志并重启插件。": "Local MCP callback service is unavailable. Check the logs and restart the plugin.",
+    "此 BotID 已连接，请勿重复绑定。": "This BotID is already connected.",
+    "已存在使用同一 BotID 的连接。同一个企微机器人不能同时连在两处。": "A connection already uses this BotID. One WeCom bot can only connect in one place at a time.",
+    "此 Bot 的同名工具指向其他程序，请在 Orca 检查工具配置。": "A tool with the same name points to another program. Check the Bot's tool configuration in Orca.",
+    "连接 Bot 工具": "Connect Bot tools",
+    "已连接": "Connected",
+    "已注册": "Registered",
+    "请检查 Orca Bot 的工具配置": "Check the Orca Bot's tool configuration",
+    "正在连接 Bot 工具…": "Connecting Bot tools…",
+    "更新失败，请检查密钥库和网络连接。": "Update failed. Check the secret store and network.",
+    "连接正在更新，请稍后重试。": "The connection is being updated. Try again shortly.",
+    "缺少 Secret": "Secret missing",
+    "连接正在更新或关闭。": "The connection is being updated or closed.",
+    "连接不可用": "Connection unavailable",
+    "请填写新的 Secret": "Enter the new Secret",
+    "新 Secret 验证失败，请检查是否属于当前 BotID。": "The new Secret failed verification. Check that it belongs to this BotID.",
+    "未能连接企业微信，已保留原 Secret。": "Could not connect to WeCom. The existing Secret was kept.",
+    "企微返回的二维码数据结构异常（缺少 scode 或 auth_url），请稍后重试。": "WeCom returned incomplete QR code data. Try again later.",
+    "企微返回的扫码地址无效，请重新生成二维码。": "WeCom returned an invalid QR URL. Generate a new code.",
+    "企微返回的扫码状态为空。": "WeCom returned an empty QR status.",
+    "扫码成功但企微未返回 Bot 信息，请重新生成二维码。": "The scan succeeded, but WeCom returned no Bot information. Generate a new code.",
+    "你已取消扫码，请重新生成。": "Scanning canceled. Generate a new code.",
+    "企微返回扫码失败，请重新生成。": "WeCom reported a scan failure. Generate a new code.",
+    "当前运行环境没有 fetch，无法访问企微接口。": "This runtime has no fetch API. Cannot access WeCom.",
+    "企微接口返回的不是 JSON，请检查网络或代理。": "WeCom returned a non-JSON response. Check the network or proxy.",
+    "Orca CLI 没有输出 JSON": "Orca CLI returned no JSON",
+    "长连接网关地址必须以 ws:// 或 wss:// 开头": "Gateway URL must start with ws:// or wss://",
+    "不支持带用户名或密码的网关地址": "Gateway URLs cannot contain usernames or passwords",
+    "本机回调服务启动失败": "Could not start local callback service",
+    " MB。": " MB. ",
+    "：": ": "
+});
+  var locale = currentLocale();
+  function currentLocale() {
+    return String((api && api.locale) || navigator.language || 'en');
+  }
+  function t(zh) {
+    return /^zh(?:-|$)/i.test(locale) ? zh :
+      (Object.prototype.hasOwnProperty.call(translations, zh) ? translations[zh] : zh);
+  }
+
+  // Localize messages produced by the worker, while preserving raw service errors and user content.
+  function workerText(value) {
+    var text = String(value == null ? '' : value);
+    if (/^zh(?:-|$)/i.test(locale)) return text;
+    if (Object.prototype.hasOwnProperty.call(translations, text)) return translations[text];
+    var online = /^运行中 · 已连接 (\d+) 个$/.exec(text);
+    if (online) return 'Running · ' + online[1] + ' connected';
+    var closed = /^连接断开（code=([^）]+)）$/.exec(text);
+    if (closed) return 'Connection closed (code=' + closed[1] + ')';
+    var prefixes = [
+      ['读取 Orca Bot 列表失败：', 'Could not load Orca Bots: '],
+      ['获取二维码失败：', 'Could not obtain QR code: '],
+      ['本地生成二维码失败：', 'Could not generate local QR code: '],
+      ['轮询扫码状态失败，稍后自动重试：', 'QR status check failed. Retrying: '],
+      ['配置失败：', 'Setup failed: '],
+      ['Orca CLI 失败', 'Orca CLI failed'],
+      ['企微接口 HTTP ', 'WeCom API HTTP ']
+    ];
+    for (var i = 0; i < prefixes.length; i++) {
+      if (text.startsWith(prefixes[i][0])) return prefixes[i][1] + workerText(text.slice(prefixes[i][0].length));
+    }
+    return text;
+  }
+
+  function localizeStatic() {
+    document.documentElement.lang = /^zh(?:-|$)/i.test(locale) ? 'zh-CN' : 'en';
+    document.querySelectorAll('[data-i18n]').forEach(function (el) {
+      el.textContent = t(el.getAttribute('data-i18n'));
+    });
+    ['title', 'aria-label', 'placeholder'].forEach(function (attr) {
+      document.querySelectorAll('[data-i18n-' + attr + ']').forEach(function (el) {
+        el.setAttribute(attr, t(el.getAttribute('data-i18n-' + attr)));
+      });
+    });
+  }
 
   var state = {
     snapshot: null,
@@ -449,7 +742,7 @@
       : plugin.request(name, input || {});
   }
   function copy(text, label) {
-    var done = function () { toast('已复制' + (label ? '：' + label : '')); };
+    var done = function () { toast(t("已复制") + (label ? t("：") + label : '')); };
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text, label); });
@@ -463,17 +756,17 @@
     var ta = document.createElement('textarea');
     ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
     document.body.appendChild(ta); ta.select();
-    try { toast(document.execCommand('copy') ? '已复制' + (label ? '：' + label : '') : '复制失败，请手动选择'); } catch (e) { toast('复制失败，请手动选择'); }
+    try { toast(document.execCommand('copy') ? t("已复制") + (label ? t("：") + label : '') : t("复制失败，请手动选择")); } catch (e) { toast(t("复制失败，请手动选择")); }
     document.body.removeChild(ta);
     if (focused && focused.isConnected) focused.focus({ preventScroll: true });
   }
   function fmtRemain(sec) {
     var s = Math.max(0, Number(sec) || 0);
     var m = Math.floor(s / 60), r = s % 60;
-    return (m > 0 ? m + ' 分 ' : '') + r + ' 秒';
+    return (m > 0 ? m + t(" 分 ") : '') + r + t(" 秒");
   }
 
-  // ---------------------------------------------------------------- 数据
+  // State and rendering
   function loadState() {
     var seq = ++state.refresh;
     return req('wecom.state').then(function (s) {
@@ -492,9 +785,9 @@
       if (state.modalOpen && state.modalMode === 'connected') renderModal();
     }).catch(function (e) {
       if (seq !== state.refresh) return;
-      $('topStatus').textContent = '无法读取状态';
+      $('topStatus').textContent = t("无法读取状态");
       $('topStatus').className = 'pill err';
-      $('topStatus').title = String(e && e.message || e);
+      $('topStatus').title = workerText(e && e.message || e);
     });
   }
   function loadLogs() {
@@ -505,7 +798,7 @@
   function loadBots() {
     return req('wecom.bots').then(function (r) {
       state.bots = (r && r.bots) || [];
-      state.botsError = (r && !r.ok) ? (r.error || '读取 Orca Bot 列表失败') : '';
+      state.botsError = (r && !r.ok) ? (r.error || t("读取 Orca Bot 列表失败")) : '';
       renderBotSelect();
     }).catch(function (e) {
       state.bots = [];
@@ -520,10 +813,10 @@
     var bots = state.bots || [];
     var opts = [];
     if (!bots.length) {
-      opts.push('<option value="">' + (state.botsError ? '无法读取 Orca Bot 列表' : '还没有 Orca Bot') + '</option>');
+      opts.push('<option value="">' + (state.botsError ? t("无法读取 Orca Bot 列表") : t("还没有 Orca Bot")) + '</option>');
     } else {
       bots.forEach(function (b) {
-        var label = b.name + (b.agent ? ' · ' + b.agent : '') + (b.boundCount ? ' · 已绑定 ' + b.boundCount + ' 个' : '');
+        var label = b.name + (b.agent ? ' · ' + b.agent : '') + (b.boundCount ? t(" · 已绑定 ") + b.boundCount + t(" 个") : '');
         opts.push('<option value="' + esc(b.id) + '">' + esc(label) + '</option>');
       });
     }
@@ -532,8 +825,8 @@
     sel.disabled = !bots.length;
     $('btnQrStart').disabled = !bots.length || state.manualBusy;
     $('btnManualSave').disabled = !bots.length || state.manualBusy;
-    $('botHint').textContent = bots.length ? bots.length + ' 个可选' : (state.botsError ? '' : '请先在 Orca 中创建 Bot，再刷新');
-    $('bindErr').textContent = state.botsError;
+    $('botHint').textContent = bots.length ? bots.length + t(" 个可选") : (state.botsError ? '' : t("请先在 Orca 中创建 Bot，再刷新"));
+    $('bindErr').textContent = workerText(state.botsError);
   }
 
   function renderBinding(rows) {
@@ -545,7 +838,7 @@
     var btn = $('btnAdd');
     btn.setAttribute('aria-expanded', String(state.binding));
     btn.className = state.binding ? 'ghost' : 'primary';
-    btn.innerHTML = state.binding ? icon('close') + '收起' : icon('plus') + '添加连接';
+    btn.innerHTML = state.binding ? icon('close') + t("收起") : icon('plus') + t("添加连接");
   }
 
   function render() {
@@ -553,28 +846,28 @@
     var rows = s.connections || [];
     var settings = s.settings || {};
     var top = $('topStatus');
-    top.textContent = rows.length ? (s.online || 0) + ' / ' + rows.length + ' 在线' : '待连接';
+    top.textContent = rows.length ? (s.online || 0) + ' / ' + rows.length + t(" 在线") : t("待连接");
     top.className = 'pill' + (s.online > 0 ? ' online' : (rows.length ? ' warn' : ''));
-    top.title = s.statusText || '';
+    top.title = workerText(s.statusText);
     $('metrics').hidden = !rows.length;
     $('metricActive').textContent = s.inflightTotal || 0;
     $('metricQueued').textContent = s.queuedTotal || 0;
     $('metricPending').textContent = rows.reduce(function (n, c) { return n + (c.pendingPrompts || 0); }, 0);
     $('listHint').textContent = rows.length;
     $('topMeta').innerHTML = [
-      ['插件版本', s.version || '1.2.1'],
-      ['回调端口', s.callbackPort == null ? '未启动' : s.callbackPort],
-      ['请求超时', (settings.requestTimeoutSec || 540) + ' 秒'],
-      ['并发数', settings.queueConcurrency || 3],
-      ['网关', settings.gatewayUrl || '默认']
+      [t("插件版本"), s.version || '—'],
+      [t("回调端口"), s.callbackPort == null ? t("未启动") : s.callbackPort],
+      [t("请求超时"), (settings.requestTimeoutSec || 540) + t(" 秒")],
+      [t("并发数"), settings.queueConcurrency || 3],
+      [t("网关"), settings.gatewayUrl || t("默认")]
     ].map(function (item) {
       return '<div><dt>' + item[0] + '</dt><dd>' + esc(item[1]) + '</dd></div>';
     }).join('');
     $('autoReconnect').checked = settings.autoConnect !== false;
     var policy = s.storagePolicy || {};
     $('storagePolicy').querySelector('.storage-copy').textContent =
-      '接收的附件保留 ' + (policy.inboundTtlDays || 7) + ' 天，限额 ' + Math.round((policy.inboundMaxBytes || 209715200) / 1048576) + ' MB。' +
-      '发送的文件保留 ' + (policy.outboxTtlDays || 3) + ' 天，限额 ' + Math.round((policy.outboxMaxBytes || 209715200) / 1048576) + ' MB。';
+      t("接收的附件保留 ") + (policy.inboundTtlDays || 7) + t(" 天，限额 ") + Math.round((policy.inboundMaxBytes || 209715200) / 1048576) + t(" MB。") +
+      t("发送的文件保留 ") + (policy.outboxTtlDays || 3) + t(" 天，限额 ") + Math.round((policy.outboxMaxBytes || 209715200) / 1048576) + t(" MB。");
     renderBinding(rows);
     renderConns(rows);
     renderLogs();
@@ -582,7 +875,7 @@
 
   function statusPill(c) {
     var cls = c.status === 'online' ? ' online' : (c.status === 'auth_failed' ? ' err' : (c.status === 'offline' ? '' : ' warn'));
-    return '<span class="pill' + cls + '" title="' + esc(c.detail || '') + '">' + esc(c.statusLabel || c.status) + '</span>';
+    return '<span class="pill' + cls + '" title="' + esc(workerText(c.detail)) + '">' + esc(workerText(c.statusLabel || c.status)) + '</span>';
   }
 
   function renderConns(rows) {
@@ -598,7 +891,41 @@
       var fresh = next.querySelector('.edit-box');
       if (old && fresh && old.dataset.owner === fresh.dataset.owner &&
           old.dataset.verified === fresh.dataset.verified) {
-        ['.conn-core', '.conn-tools', '.transport-info', '.action-confirm'].forEach(function (selector) {
+        var selectors = ['.conn-core', '.conn-tools'];
+        if (state.languageChanged) {
+          var focused = document.activeElement;
+          var fields = new Map(Array.from(old.querySelectorAll('input, textarea'), function (field) {
+            return [field.id, field];
+          }));
+          var selection = focused && fields.has(focused.id) ? [focused.selectionStart, focused.selectionEnd] : null;
+          fresh.querySelectorAll('input, textarea').forEach(function (field) {
+            var draft = fields.get(field.id);
+            if (!draft) return;
+            ['placeholder', 'aria-label'].forEach(function (attr) {
+              if (field.hasAttribute(attr)) draft.setAttribute(attr, field.getAttribute(attr));
+              else draft.removeAttribute(attr);
+            });
+            field.replaceWith(draft);
+          });
+          // The running Secret check holds references to these controls.
+          var previousVerify = old.querySelector('[data-act="update-secret"]');
+          var nextVerify = fresh.querySelector('[data-act="update-secret"]');
+          var previousResult = old.querySelector('.secret-result');
+          if (previousVerify.disabled) {
+            previousVerify.textContent = t("验证中…");
+            nextVerify.replaceWith(previousVerify);
+          }
+          fresh.querySelector('.secret-result').replaceWith(previousResult);
+          fresh.querySelector('.credentials').open = old.querySelector('.credentials').open;
+          old.replaceWith(fresh);
+          if (selection) {
+            focused.focus({ preventScroll: true });
+            if (selection[0] != null) focused.setSelectionRange(selection[0], selection[1]);
+          }
+        } else {
+          selectors.push('.transport-info', '.action-confirm');
+        }
+        selectors.forEach(function (selector) {
           var prev = current.querySelector(selector);
           var updated = next.querySelector(selector);
           if (!prev.isEqualNode(updated)) prev.replaceWith(updated);
@@ -647,33 +974,33 @@
     if (!c || c.pairedOwner || (c.hasOwner && !c.pairingCode)) return '';
     var valid = c.pairingCode && c.pairingExpiresAt > Date.now();
     var h = '<div class="pair-box"><div class="pair-heading">' + icon('shield') +
-      (c.hasOwner ? '验证当前所有者' : '私聊配对');
+      (c.hasOwner ? t("验证当前所有者") : t("私聊配对"));
     if (!modal && !(c.pairingRetryAt > Date.now())) {
-      h += '<button class="link" data-act="regen-pair" data-id="' + esc(c.id) + '">重新生成</button>';
+      h += '<button class="link" data-act="regen-pair" data-id="' + esc(c.id) + ('">' + t("重新生成") + '</button>');
     }
     h += '</div>';
     if (valid) {
       h += '<div class="pair-command"><code>pair ' + esc(c.pairingCode) + '</code><span class="spacer"></span>' +
-        '<button class="primary" data-act="copy-pair" data-id="' + esc(c.id) + '">' + icon('copy') + '复制指令</button></div>';
-      h += '<p class="hint">请在 ' + esc(new Date(c.pairingExpiresAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })) +
-        ' 前私聊机器人发送，仅限一次。请勿发到群里。</p>';
+        '<button class="primary" data-act="copy-pair" data-id="' + esc(c.id) + '">' + icon('copy') + (t("复制指令") + '</button></div>');
+      h += ('<p class="hint">' + t("请在 ")) + esc(new Date(c.pairingExpiresAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })) +
+        (t(" 前私聊机器人发送，仅限一次。请勿发到群里。") + '</p>');
     } else {
-      h += '<p class="hint">配对码已失效，请在连接列表重新生成。</p>';
+      h += ('<p class="hint">' + t("配对码已失效，请在连接列表重新生成。") + '</p>');
     }
     if (!modal && c.pairingRetryAt > Date.now()) {
-      h += '<p class="hint">' + esc(new Date(c.pairingRetryAt).toLocaleTimeString()) + ' 后可重新生成。</p>';
+      h += '<p class="hint">' + esc(new Date(c.pairingRetryAt).toLocaleTimeString(locale)) + (t(" 后可重新生成。") + '</p>');
     }
     return h + '</div>';
   }
 
   function checksHtml(test, id) {
     if (!test || test.busy) return '';
-    var h = '<div class="checks" role="status"><div class="check-head"><strong>上次检查 · ' +
-      esc(test.time) + '</strong><button class="link" data-act="dismiss-test" data-id="' + id + '">收起</button></div>';
+    var h = ('<div class="checks" role="status"><div class="check-head"><strong>' + t("上次检查 · ")) +
+      esc(test.time) + '</strong><button class="link" data-act="dismiss-test" data-id="' + id + ('">' + t("收起") + '</button></div>');
     (test.checks || []).forEach(function (check) {
       var tag = check.ok === null ? 'muted' : check.ok ? 'ok' : 'err';
-      h += '<div class="check-row"><span>' + esc(check.label) + '</span><strong class="' + tag + '">' +
-        (check.ok === null ? '跳过' : check.ok ? '通过' : '失败') + '</strong><span>' + esc(check.detail) + '</span></div>';
+      h += '<div class="check-row"><span>' + esc(workerText(check.label)) + '</span><strong class="' + tag + '">' +
+        (check.ok === null ? t("跳过") : check.ok ? t("通过") : t("失败")) + '</strong><span>' + esc(workerText(check.detail)) + '</span></div>';
     });
     return h + '</div>';
   }
@@ -684,31 +1011,31 @@
     var connected = ['online', 'connecting', 'reconnecting'].indexOf(c.status) >= 0;
     var h = '<article class="conn" data-id="' + id + '"><div class="conn-core">';
     h += '<div class="conn-head"><span class="avatar">' + icon('bot') + '</span>';
-    h += '<div class="identity"><h3>' + esc(c.name) + '</h3><p>' + esc(c.orcaBotName || '未关联 Orca Bot') + '</p></div>';
+    h += '<div class="identity"><h3>' + esc(c.name) + '</h3><p>' + esc(c.orcaBotName || t("未关联 Orca Bot")) + '</p></div>';
     h += statusPill(c) + '</div>';
     h += '<div class="meta">';
-    h += '<span title="所有者">' + icon('user') + esc(c.ownerName || c.ownerUserId || '待配对') + '</span>';
-    h += '<span title="最后活动">' + icon('clock') + esc(c.lastActivityText && c.lastActivityText !== '—' ? c.lastActivityText : '暂无活动') + '</span>';
-    if (c.inflight) h += '<span>处理中 ' + esc(c.inflight) + '</span>';
-    if (c.queue) h += '<span>排队中 ' + esc(c.queue) + '</span>';
-    if (c.pendingPrompts) h += '<span class="pending">' + icon('message') + '待回复 ' + esc(c.pendingPrompts) + '</span>';
-    if (c.pendingReplies) h += '<span>待送达 ' + esc(c.pendingReplies) + '</span>';
+    h += ('<span title="' + t("所有者") + '">') + icon('user') + esc(c.ownerName || c.ownerUserId || t("待配对")) + '</span>';
+    h += ('<span title="' + t("最后活动") + '">') + icon('clock') + esc(c.lastActivityText && c.lastActivityText !== '—' ? c.lastActivityText : t("暂无活动")) + '</span>';
+    if (c.inflight) h += ('<span>' + t("处理中 ")) + esc(c.inflight) + '</span>';
+    if (c.queue) h += ('<span>' + t("排队中 ")) + esc(c.queue) + '</span>';
+    if (c.pendingPrompts) h += '<span class="pending">' + icon('message') + t("待回复 ") + esc(c.pendingPrompts) + '</span>';
+    if (c.pendingReplies) h += ('<span>' + t("待送达 ")) + esc(c.pendingReplies) + '</span>';
     h += '</div>';
-    if (c.detail) h += '<div class="note">' + esc(c.detail) + '</div>';
+    if (c.detail) h += '<div class="note">' + esc(workerText(c.detail)) + '</div>';
     if (c.hasOwner && !c.pairedOwner && !c.pairingCode) {
-      h += '<div class="hint">请验证当前所有者。 <button class="link" data-act="verify-owner" data-id="' +
-        id + '">生成配对码</button></div>';
+      h += ('<div class="hint">' + t("请验证当前所有者。 ") + '<button class="link" data-act="verify-owner" data-id="') +
+        id + ('">' + t("生成配对码") + '</button></div>');
     }
     var test = state.tests.get(c.id);
     var testing = test && test.busy;
     h += pairBox(c, false) + checksHtml(test, id) + '</div>';
     h += '<div class="conn-tools">';
     h += '<button class="ghost" data-act="test" data-id="' + id + '"' + (testing ? ' disabled' : '') + '>' +
-      icon('activity') + (testing ? '正在检查…' : '测试连接') + '</button>';
+      icon('activity') + (testing ? t("正在检查…") : t("测试连接")) + '</button>';
     h += '<button class="ghost" data-act="edit-toggle" data-id="' + id + '" aria-expanded="' + editing + '">' +
-      icon('settings') + (editing ? '收起设置' : '连接设置') + '</button>';
+      icon('settings') + (editing ? t("收起设置") : t("连接设置")) + '</button>';
     h += '<button class="ghost" data-act="' + (connected ? 'disconnect' : 'connect') + '" data-id="' + id + '">' +
-      icon('power') + (connected ? '断开' : '连接') + '</button>';
+      icon('power') + (connected ? t("断开") : t("连接")) + '</button>';
     h += '</div>';
     if (editing) h += editorHtml(c, id);
     return h + '</article>';
@@ -720,59 +1047,59 @@
     var h = '<div class="edit-box" id="editor-' + id + '" data-owner="' + esc(c.ownerUserIdFull) +
       '" data-verified="' + !!c.pairedOwner + '">';
     h += '<div class="field-section">';
-    h += '<label for="e-name-' + id + '">连接名称</label><input id="e-name-' + id + '" value="' + esc(c.name) + '">';
+    h += '<label for="e-name-' + id + ('">' + t("连接名称") + '</label><input id="e-name-') + id + '" value="' + esc(c.name) + '">';
     h += '<div class="transport-info"><div class="connection-info hint"><span>BotID · ' + esc(c.botIdMasked || '—') +
-      '</span><span>本机直连 · MCP</span></div></div>';
-    h += '<details class="credentials"><summary>更新机器人 Secret</summary>' +
-      '<p class="hint">验证时会短暂重连当前机器人，验证通过后保存。原有配置和任务会保留。</p>' +
-      '<input type="password" autocomplete="off" spellcheck="false" aria-label="新 Secret" placeholder="输入新 Secret" id="e-secret-' + id + '">' +
-      '<button data-act="update-secret" data-id="' + id + '">验证并更新</button>' +
+      ('</span><span>' + t("本机直连 · MCP") + '</span></div></div>');
+    h += ('<details class="credentials"><summary>' + t("更新机器人 Secret") + '</summary>') +
+      ('<p class="hint">' + t("验证时会短暂重连当前机器人，验证通过后保存。原有配置和任务会保留。") + '</p>') +
+      ('<input type="password" autocomplete="off" spellcheck="false" aria-label="' + t("新 Secret") + '" placeholder="' + t("输入新 Secret") + '" id="e-secret-') + id + '">' +
+      '<button data-act="update-secret" data-id="' + id + ('">' + t("验证并更新") + '</button>') +
       '<div role="status" class="secret-result" id="secret-result-' + id + '"></div></details></div>';
-    h += '<div class="field-section"><h3 class="section-label">' + icon('user') + '谁可以提问</h3><div class="form-grid">';
-    h += '<div><label for="e-allow-' + id + '">受邀成员</label>';
-    h += '<textarea id="e-allow-' + id + '" placeholder="成员 userid，用逗号或换行分隔">' + esc((c.allowedUsers || []).join('\n')) + '</textarea>';
-    h += '<p class="hint">所有者和受邀成员可提问、回答追问、取消排队或停止接收回复。</p>';
+    h += '<div class="field-section"><h3 class="section-label">' + icon('user') + (t("谁可以提问") + '</h3><div class="form-grid">');
+    h += '<div><label for="e-allow-' + id + ('">' + t("受邀成员") + '</label>');
+    h += '<textarea id="e-allow-' + id + ('" placeholder="' + t("成员 userid，用逗号或换行分隔") + '">') + esc((c.allowedUsers || []).join('\n')) + '</textarea>';
+    h += ('<p class="hint">' + t("所有者和受邀成员可提问、回答追问、取消排队或停止接收回复。") + '</p>');
     var seen = (c.seenPeople || []).filter(function (p) {
       return p.id !== c.ownerUserIdFull && (c.allowedUsers || []).indexOf(p.id) < 0;
     });
     if (seen.length) {
-      h += '<div class="pick-list hint">最近成员';
+      h += ('<div class="pick-list hint">' + t("最近成员"));
       seen.slice(-12).forEach(function (p) {
         h += '<button data-add-user="' + esc(p.id) + '" data-id="' + id + '">' + icon('plus') +
           esc(p.name ? p.name + ' (' + p.id + ')' : p.id) + '</button>';
       });
       h += '</div>';
     }
-    h += '</div><div><label for="e-groups-' + id + '">授权群聊</label>';
-    h += '<textarea id="e-groups-' + id + '" placeholder="群 chatid，用逗号或换行分隔">' + esc((c.allowedGroups || []).join('\n')) + '</textarea>';
-    h += '<p class="hint">群成员可 @ 机器人提问并回答自己任务的普通追问。群授权不包含取消任务或停止接收的权限。</p>';
+    h += '</div><div><label for="e-groups-' + id + ('">' + t("授权群聊") + '</label>');
+    h += '<textarea id="e-groups-' + id + ('" placeholder="' + t("群 chatid，用逗号或换行分隔") + '">') + esc((c.allowedGroups || []).join('\n')) + '</textarea>';
+    h += ('<p class="hint">' + t("群成员可 @ 机器人提问并回答自己任务的普通追问。群授权不包含取消任务或停止接收的权限。") + '</p>');
     var groups = (c.seenGroups || []).filter(function (g) { return (c.allowedGroups || []).indexOf(g) < 0; });
     if (groups.length) {
-      h += '<div class="pick-list hint">最近群聊';
+      h += ('<div class="pick-list hint">' + t("最近群聊"));
       groups.slice(-8).forEach(function (g) {
         h += '<button data-add-group="' + esc(g) + '" data-id="' + id + '">' + icon('plus') + esc(g) + '</button>';
       });
       h += '</div>';
     }
     h += '</div></div></div>';
-    h += '<div class="field-section"><strong>' + icon('shield') + ' 任务权限</strong>';
-    h += '<p class="hint">只邀请可信成员。Bot 会使用本机配置的工具。普通追问在企微回答，工具授权和原生问答请在 Orca 中处理。</p>';
+    h += '<div class="field-section"><strong>' + icon('shield') + (t(" 任务权限") + '</strong>');
+    h += ('<p class="hint">' + t("只邀请可信成员。Bot 会使用本机配置的工具。普通追问在企微回答，工具授权和原生问答请在 Orca 中处理。") + '</p>');
     if (c.hasOwner && !c.pairedOwner) {
-      h += '<div class="hint">旧连接需先用配对码验证当前所有者。 <button class="link" data-act="verify-owner" data-id="' + id + '">验证所有者</button></div>';
+      h += ('<div class="hint">' + t("旧连接需先用配对码验证当前所有者。 ") + '<button class="link" data-act="verify-owner" data-id="') + id + ('">' + t("验证所有者") + '</button></div>');
     } else if (!c.hasOwner) {
-      h += '<p class="hint">请先私聊机器人完成配对。</p>';
+      h += ('<p class="hint">' + t("请先私聊机器人完成配对。") + '</p>');
     }
-    h += '</div><div class="actions"><button class="primary" data-save="1" data-id="' + id + '">保存设置</button><span class="spacer"></span>';
-    if (c.hasOwner) h += '<button class="ghost danger" data-act="reset-owner" data-id="' + id + '">解除所有者</button>';
-    h += '<button class="ghost danger" data-act="delete" data-id="' + id + '">删除连接</button></div>';
+    h += '</div><div class="actions"><button class="primary" data-save="1" data-id="' + id + ('">' + t("保存设置") + '</button><span class="spacer"></span>');
+    if (c.hasOwner) h += '<button class="ghost danger" data-act="reset-owner" data-id="' + id + ('">' + t("解除所有者") + '</button>');
+    h += '<button class="ghost danger" data-act="delete" data-id="' + id + ('">' + t("删除连接") + '</button></div>');
     h += '<div class="action-confirm">';
     if (reset || deleting) {
       h += '<div class="delete-confirm" role="alert"><span>' + (reset
-        ? '解除绑定会停止接收当前回复，清空成员和群聊授权。之后需重新配对。'
-        : '删除连接将清除本地凭证、队列和历史。') + '</span>';
-      h += '<button data-act="' + (reset ? 'reset-cancel' : 'delete-cancel') + '" data-id="' + id + '">取消</button>';
+        ? t("解除绑定会停止接收当前回复，清空成员和群聊授权。之后需重新配对。")
+        : t("删除连接将清除本地凭证、队列和历史。")) + '</span>';
+      h += '<button data-act="' + (reset ? 'reset-cancel' : 'delete-cancel') + '" data-id="' + id + ('">' + t("取消") + '</button>');
       h += '<button class="danger" data-act="' + (reset ? 'reset-apply' : 'delete-apply') + '" data-id="' + id + '">' +
-        (reset ? '确认解除' : '确认删除') + '</button></div>';
+        (reset ? t("确认解除") : t("确认删除")) + '</button></div>';
     }
     h += '</div><div class="err" role="alert" id="e-err-' + id + '"></div>';
     return h + '</div>';
@@ -782,12 +1109,12 @@
     var rows = state.lastLogs || [];
     $('logs').innerHTML = rows.length
       ? rows.map(function (l) {
-          return '<div class="' + esc(l.level) + '"><span class="t">' + esc(l.time) + '</span>' + esc(l.text) + '</div>';
+          return '<div class="' + esc(l.level) + '"><span class="t">' + esc(l.time) + '</span>' + esc(workerText(l.text)) + '</div>';
         }).join('')
-      : '<div class="muted">暂无日志</div>';
+      : ('<div class="muted">' + t("暂无日志") + '</div>');
   }
 
-  // ---------------------------------------------------------------- 连接操作
+  // Connection actions
   function onConnAction(act, id) {
     if (act === 'edit-toggle' || ['reset-owner', 'reset-cancel', 'delete', 'delete-cancel'].indexOf(act) >= 0) {
       state.confirmReset = act === 'reset-owner' ? id : null;
@@ -801,23 +1128,23 @@
     }
     if (act === 'copy-pair') {
       var c = connectionById(id) || (state.qr || {}).connection;
-      if (!c || !c.pairingCode || c.pairingExpiresAt <= Date.now()) { toast('配对码已失效'); loadState(); return; }
-      copy('pair ' + c.pairingCode, '配对指令');
+      if (!c || !c.pairingCode || c.pairingExpiresAt <= Date.now()) { toast(t("配对码已失效")); loadState(); return; }
+      copy('pair ' + c.pairingCode, t("配对指令"));
       return;
     }
     if (act === 'regen-pair' || act === 'verify-owner' || (act === 'reset-apply' && state.confirmReset === id)) {
       var reset = act === 'reset-apply';
       if (reset) { state.confirmReset = null; render(); }
       req('wecom.conn.update', { id: id, resetOwner: reset, regeneratePairing: !reset }).then(function (r) {
-        if (!r || !r.ok) throw new Error((r && r.error) || '未能更新配对设置');
+        if (!r || !r.ok) throw new Error((r && r.error) || t("未能更新配对设置"));
         state.confirmReset = null;
-        toast(reset ? '已解除绑定，请重新配对' : '已生成新配对码');
+        toast(reset ? t("已解除绑定，请重新配对") : t("已生成新配对码"));
         return loadState();
       }).catch(showErr);
       return;
     }
     if (act === 'connect') {
-      toast('正在连接…');
+      toast(t("正在连接…"));
       req('wecom.conn.connect', { id: id }).then(loadState).catch(showErr);
       return;
     }
@@ -834,7 +1161,7 @@
       state.tests.set(id, { busy: true });
       render();
       req('wecom.conn.test', { id: id }, 45000).then(function (r) {
-        if (!r || !r.checks) throw new Error((r && (r.error || r.message)) || '无法获取检查结果');
+        if (!r || !r.checks) throw new Error((r && (r.error || r.message)) || t("无法获取检查结果"));
         state.tests.set(id, { time: new Date().toLocaleTimeString('zh-CN'), checks: r.checks });
         render();
         return loadState();
@@ -849,35 +1176,35 @@
       var input = $('e-secret-' + id);
       var result = $('secret-result-' + id);
       var button = input.nextElementSibling;
-      if (!input.value.trim()) { result.textContent = '请输入新 Secret'; input.focus(); return; }
+      if (!input.value.trim()) { result.textContent = t("请输入新 Secret"); input.focus(); return; }
       button.disabled = input.disabled = true;
-      button.textContent = '验证中…';
+      button.textContent = t("验证中…");
       result.textContent = '';
       var request = req('wecom.conn.secret', { id: id, secret: input.value.trim() }, 25000);
       input.value = '';
       request.then(function (r) {
-        if (!r || !r.ok) throw new Error((r && r.error) || '更新失败');
+        if (!r || !r.ok) throw new Error((r && r.error) || t("更新失败"));
         state.tests.delete(id);
         input.closest('details').open = false;
-        toast('机器人 Secret 已更新');
+        toast(t("机器人 Secret 已更新"));
         return loadState();
       }).catch(function (e) {
-        if (result.isConnected) result.textContent = e.message;
+        if (result.isConnected) result.textContent = workerText(e.message);
         else showErr(e);
       }).finally(function () {
         button.disabled = input.disabled = false;
-        button.textContent = '验证并更新';
+        button.textContent = t("验证并更新");
       });
       return;
     }
     if (act === 'delete-apply' && state.confirmDelete === id) {
       state.confirmDelete = null;
       render();
-      toast('正在删除…');
+      toast(t("正在删除…"));
       req('wecom.conn.remove', { id: id }).then(function (result) {
-        if (result && result.ok === false) throw new Error(result.error || '删除失败');
+        if (result && result.ok === false) throw new Error(result.error || t("删除失败"));
         if (state.editing === id) state.editing = null;
-        toast('已删除');
+        toast(t("已删除"));
         return loadState();
       }).catch(showErr);
       return;
@@ -892,17 +1219,17 @@
       allowedGroups: $('e-groups-' + id).value,
     };
     req('wecom.conn.update', input).then(function (r) {
-      if (r && r.ok) { if (state.editing === id) state.editing = null; toast('已保存'); loadState(); return; }
-      if (!$('e-err-' + id)) { toast('保存失败'); return; }
-      $('e-err-' + id).textContent = (r && (r.error || r.errors && r.errors.join('\n'))) || '保存失败';
+      if (r && r.ok) { if (state.editing === id) state.editing = null; toast(t("已保存")); loadState(); return; }
+      if (!$('e-err-' + id)) { toast(t("保存失败")); return; }
+      $('e-err-' + id).textContent = workerText((r && (r.error || r.errors && r.errors.join('\n'))) || t("保存失败"));
     }).catch(showErr);
   }
 
   function showErr(e) {
-    toast('操作失败：' + String(e && e.message || e));
+    toast(t("操作失败：") + workerText(e && e.message || e));
   }
 
-  // ---------------------------------------------------------------- 扫码对话框
+  // QR dialog
   function openModal(mode) {
     if (!state.modalOpen) state.returnFocus = document.activeElement;
     state.modalOpen = true;
@@ -970,36 +1297,36 @@
       state.lastQr = qr;
       if (last && qr.scode && qr.scode === last.scode && last.status === qr.status &&
           last.svg === qr.svg && last.authUrl === qr.authUrl && last.error === qr.error && $('qrStatus')) {
-        $('qrStatus').textContent = qr.message || '等待扫码…';
-        $('qrRemain').textContent = qr.remainSec != null ? '剩余 ' + fmtRemain(qr.remainSec) : '';
+        $('qrStatus').textContent = workerText(qr.message) || t("等待扫码…");
+        $('qrRemain').textContent = qr.remainSec != null ? t("剩余 ") + fmtRemain(qr.remainSec) : '';
         return;
       }
-      var html = '<p class="lead">用企业微信扫一扫</p>';
-      html += '<p class="hint">按提示创建 API 模式智能机器人，连接到<br><b>' + esc(qr.orcaBotName || selectedBotName()) + '</b></p>';
+      var html = ('<p class="lead">' + t("用企业微信扫一扫") + '</p>');
+      html += ('<p class="hint">' + t("按提示创建 API 模式智能机器人，连接到") + '<br><b>') + esc(qr.orcaBotName || selectedBotName()) + '</b></p>';
       if (qr.svg) {
         html += '<div class="qr-frame' + (inactive ? ' inactive' : '') + '" id="qrFrame">' + qr.svg + '</div>';
       } else if (state.qrBusy) {
         html += '<div class="qr-frame loading" id="qrFrame">' + icon('qr') + '</div>';
       }
-      html += '<div class="status-line" id="qrStatus" role="status">' + esc(qr.message || (state.qrBusy ? '正在生成二维码…' : '等待扫码…')) + '</div>';
-      html += '<div class="countdown" id="qrRemain">' + (qr.remainSec != null ? '剩余 ' + fmtRemain(qr.remainSec) : '') + '</div>';
-      if (qr.error && qr.error !== qr.message) html += '<div class="alert">' + esc(qr.error) + '</div>';
+      html += '<div class="status-line" id="qrStatus" role="status">' + esc(workerText(qr.message) || (state.qrBusy ? t("正在生成二维码…") : t("等待扫码…"))) + '</div>';
+      html += '<div class="countdown" id="qrRemain">' + (qr.remainSec != null ? t("剩余 ") + fmtRemain(qr.remainSec) : '') + '</div>';
+      if (qr.error && qr.error !== qr.message) html += '<div class="alert">' + esc(workerText(qr.error)) + '</div>';
       body.innerHTML = html;
 
       var canOpen = Boolean(qr.authUrl) && !inactive;
       var external = api && api.shell && typeof api.shell.openExternal === 'function';
       foot.innerHTML =
-        '<button id="qrCancel">取消</button>' +
+        ('<button id="qrCancel">' + t("取消") + '</button>') +
         '<span class="spacer"></span>' +
         (inactive
-          ? '<button id="qrRetry" class="primary">重新生成</button>'
+          ? ('<button id="qrRetry" class="primary">' + t("重新生成") + '</button>')
           : '<button id="qrOpen"' + (canOpen ? '' : ' disabled') + '>' +
-            (external ? icon('external') + '在浏览器打开' : icon('copy') + '复制链接') + '</button>');
+            (external ? icon('external') + t("在浏览器打开") : icon('copy') + t("复制链接")) + '</button>');
       $('qrCancel').addEventListener('click', closeModal);
       if ($('qrRetry')) $('qrRetry').addEventListener('click', function () { startQrFlow(); });
       if ($('qrOpen')) $('qrOpen').addEventListener('click', function () {
         if (external) openExternal(qr.authUrl);
-        else copy(qr.authUrl, '扫码链接，请勿分享');
+        else copy(qr.authUrl, t("扫码链接，请勿分享"));
       });
       return;
     }
@@ -1010,36 +1337,36 @@
       if (mode === 'connected') {
         var conn = qr.connection || {};
         h += '<div class="success-mark">✓</div>';
-        h += '<p class="lead">' + esc(conn.name || '企业微信机器人') + ' 已连接</p>';
+        h += '<p class="lead">' + esc(conn.name || t("企业微信机器人")) + (t(" 已连接") + '</p>');
         h += '<p class="hint">Orca Bot · ' + esc(qr.orcaBotName || conn.orcaBotName || '—') + '</p>';
         var current = connectionById(conn.id) || conn;
-        h += current.hasOwner ? '<div class="hint">配对成功，可以开始提问了。</div>' : pairBox(current, true);
+        h += current.hasOwner ? ('<div class="hint">' + t("配对成功，可以开始提问了。") + '</div>') : pairBox(current, true);
         body.innerHTML = h;
         var copyBtn = body.querySelector('[data-act="copy-pair"]');
         if (copyBtn) copyBtn.addEventListener('click', function () { onConnAction('copy-pair', conn.id); });
-        foot.innerHTML = '<span></span><button id="qrDone" class="primary">' + (current.hasOwner ? '完成' : '返回连接列表') + '</button>';
+        foot.innerHTML = '<span></span><button id="qrDone" class="primary">' + (current.hasOwner ? t("完成") : t("返回连接列表")) + '</button>';
         $('qrDone').addEventListener('click', closeModal);
         return;
       }
-      h += '<p class="lead">' + (mode === 'failed' ? '自动配置未完成' : '扫码成功，正在自动完成配置…') + '</p>';
-      h += '<p class="status-line">' + esc(qr.message || '') + '</p>';
+      h += '<p class="lead">' + (mode === 'failed' ? t("自动配置未完成") : t("扫码成功，正在自动完成配置…")) + '</p>';
+      h += '<p class="status-line">' + esc(workerText(qr.message || '')) + '</p>';
       if (steps.length) {
         h += '<ul class="steps">';
         steps.forEach(function (s) {
           var mark = s.state === 'done' ? '✓' : (s.state === 'error' ? '!' : (s.state === 'running' ? '●' : ''));
-          h += '<li class="' + esc(s.state) + '"><span class="dot">' + mark + '</span><span>' + esc(s.label) + '</span>' +
-               (s.detail ? '<span class="detail">' + esc(s.detail) + '</span>' : '') + '</li>';
+          h += '<li class="' + esc(s.state) + '"><span class="dot">' + mark + '</span><span>' + esc(workerText(s.label)) + '</span>' +
+               (s.detail ? '<span class="detail">' + esc(workerText(s.detail)) + '</span>' : '') + '</li>';
         });
         h += '</ul>';
       }
-      if (qr.error) h += '<div class="alert">' + esc(qr.error) + '</div>';
+      if (qr.error) h += '<div class="alert">' + esc(workerText(qr.error)) + '</div>';
       body.innerHTML = h;
       if (mode === 'failed') {
-        foot.innerHTML = '<button id="qrCancel">关闭</button>' + (qr.connection ? '' : '<span class="spacer"></span><button id="qrRetry" class="primary">重新扫码</button>');
+        foot.innerHTML = ('<button id="qrCancel">' + t("关闭") + '</button>') + (qr.connection ? '' : ('<span class="spacer"></span><button id="qrRetry" class="primary">' + t("重新扫码") + '</button>'));
         $('qrCancel').addEventListener('click', closeModal);
         if ($('qrRetry')) $('qrRetry').addEventListener('click', function () { startQrFlow(); });
       } else {
-        foot.innerHTML = '<span class="small muted">请稍候，不要关闭此窗口…</span><span class="spacer"></span><button id="qrCancel" disabled>取消</button>';
+        foot.innerHTML = ('<span class="small muted">' + t("请稍候，不要关闭此窗口…") + '</span><span class="spacer"></span><button id="qrCancel" disabled>' + t("取消") + '</button>');
       }
       return;
     }
@@ -1053,13 +1380,13 @@
   }
   function openExternal(url) {
     try {
-      api.shell.openExternal(url).catch(function (e) { toast('无法打开浏览器：' + (e && e.message || e)); });
-    } catch (e) { toast('无法打开浏览器'); }
+      api.shell.openExternal(url).catch(function (e) { toast(t("无法打开浏览器：") + (e && e.message || e)); });
+    } catch (e) { toast(t("无法打开浏览器")); }
   }
 
   function startQrFlow() {
     var botId = selectedBotId();
-    if (!botId) { toast('请先选择一个 Orca Bot'); return; }
+    if (!botId) { toast(t("请先选择一个 Orca Bot")); return; }
     stopQrPolling();
     state.qr = null;
     state.qrBusy = true;
@@ -1072,7 +1399,7 @@
       }
       state.qrBusy = false;
       if (!r || !r.ok) {
-        state.qr = { status: 'error', error: (r && r.error) || '生成二维码失败', message: '生成二维码失败' };
+        state.qr = { status: 'error', error: (r && r.error) || t("生成二维码失败"), message: t("生成二维码失败") };
         renderModal();
         return;
       }
@@ -1082,7 +1409,7 @@
     }).catch(function (e) {
       if (epoch !== state.epoch) return;
       state.qrBusy = false;
-      state.qr = { status: 'error', error: String(e && e.message || e), message: '生成二维码失败' };
+      state.qr = { status: 'error', error: String(e && e.message || e), message: t("生成二维码失败") };
       renderModal();
     });
   }
@@ -1096,7 +1423,7 @@
       if (epoch !== state.epoch) return;
       if (!r || !r.ok) {
         stopQrPolling();
-        state.qr = { status: 'error', error: (r && r.error) || '扫码会话已失效', message: '扫码会话已失效' };
+        state.qr = { status: 'error', error: (r && r.error) || t("扫码会话已失效"), message: t("扫码会话已失效") };
         renderModal();
         return;
       }
@@ -1124,15 +1451,15 @@
         return;
       }
       renderModal();
-    }).catch(function () { /* 下一拍重试 */ }).finally(function () {
+    }).catch(function () { /* Retry on the next poll */ }).finally(function () {
       if (state.polling === epoch) state.polling = null;
     });
   }
 
-  // ---------------------------------------------------------------- 手动绑定
+  // Manual binding
   function saveManual() {
     var botId = selectedBotId();
-    if (!botId) { toast('请先选择一个 Orca Bot'); return; }
+    if (!botId) { toast(t("请先选择一个 Orca Bot")); return; }
     var input = {
       orcaBotId: botId,
       name: $('mName').value,
@@ -1143,28 +1470,28 @@
     state.manualBusy = true;
     $('btnQrStart').disabled = true;
     $('btnManualSave').disabled = true;
-    $('btnManualSave').textContent = '正在配置…';
+    $('btnManualSave').textContent = t("正在配置…");
     req('wecom.bind.manual', input, 120000).then(function (r) {
       if (r && r.ok) {
         state.binding = false;
         $('manualCard').open = false;
         $('mName').value = ''; $('mBotId').value = ''; $('mSecret').value = '';
-        toast('配置已保存，请在连接列表查看私聊配对指令');
+        toast(t("配置已保存，请在连接列表查看私聊配对指令"));
         loadState();
         return;
       }
-      $('manualErr').textContent = (r && (r.error || (r.errors || []).join('\n'))) || '添加失败';
+      $('manualErr').textContent = workerText((r && (r.error || (r.errors || []).join('\n'))) || t("添加失败"));
     }).catch(function (e) {
-      $('manualErr').textContent = String(e && e.message || e);
+      $('manualErr').textContent = workerText(e && e.message || e);
     }).finally(function () {
       state.manualBusy = false;
       $('btnQrStart').disabled = !state.bots.length;
       $('btnManualSave').disabled = !state.bots.length;
-      $('btnManualSave').textContent = '添加并连接';
+      $('btnManualSave').textContent = t("添加并连接");
     });
   }
 
-  // ---------------------------------------------------------------- 绑定
+  // Event bindings
   $('btnSettings').addEventListener('click', function () {
     var panel = $('settingsPanel');
     panel.hidden = !panel.hidden;
@@ -1181,7 +1508,7 @@
   $('btnRefresh').addEventListener('click', function () {
     $('btnRefresh').disabled = true;
     req('wecom.settings.reload').catch(function () { /* ignore */ }).then(function () {
-      toast('已刷新');
+      toast(t("已刷新"));
       $('btnRefresh').disabled = false;
       loadBots();
       loadState();
@@ -1189,7 +1516,7 @@
   });
   $('btnDiagnostics').addEventListener('click', function () {
     req('wecom.diagnostics').then(function (r) {
-      if (r && r.json) copy(r.json, '脱敏诊断信息');
+      if (r && r.json) copy(r.json, t("脱敏诊断信息"));
     }).catch(showErr);
   });
   $('btnLogs').addEventListener('click', function () { loadLogs().then(renderLogs); });
@@ -1199,9 +1526,9 @@
   $('autoReconnect').addEventListener('change', function (e) {
     var v = e.target.checked;
     req('wecom.settings.setAutoConnect', { value: v }).then(function (r) {
-      toast(r && r.persisted ? '已保存启动时连接设置' : '仅本次运行生效，请在 Orca 插件设置中修改');
+      toast(r && r.persisted ? t("已保存启动时连接设置") : t("仅本次运行生效，请在 Orca 插件设置中修改"));
     }).catch(function () {
-      toast('保存失败，请在 Orca 插件设置中修改 autoConnect');
+      toast(t("保存失败，请在 Orca 插件设置中修改 autoConnect"));
       e.target.checked = !v;
     });
   });
@@ -1215,35 +1542,57 @@
     } catch (e) { /* ignore */ }
   }
 
-  // ---------------------------------------------------------------- demo 数据（无宿主时预览）
+  // Preview fixtures for a standalone panel
   function demoData(name) {
     if (name === 'wecom.logs') {
       return { logs: [
-        { time: '10:00:01', level: 'info', text: '[Engineering Bot] 已连接企业微信长连接网关（机器人 wecom…）' },
-        { time: '10:00:12', level: 'info', text: '[Engineering Bot] 入队 req_demo… · single:demo-user · 排队 0' }
+        { time: '10:00:01', level: 'info', text: t("[Engineering Bot] 已连接企业微信长连接网关（机器人 wecom…）") },
+        { time: '10:00:12', level: 'info', text: t("[Engineering Bot] 入队 req_demo… · single:demo-user · 排队 0") }
       ] };
     }
     if (name === 'wecom.bots') {
       return { ok: true, bots: [{ id: 'b1', name: 'Engineering Bot', agent: 'Orca Bot', boundCount: 1 }] };
     }
     if (name === 'wecom.qr.start' || name === 'wecom.qr.poll') {
-      return { ok: true, scode: 'demo', authUrl: 'https://example.com/', status: 'init', message: '等待扫码…（预览模式）', remainSec: 300, steps: [], orcaBotName: 'Engineering Bot',
+      return { ok: true, scode: 'demo', authUrl: 'https://example.com/', status: 'init', message: "等待扫码…（预览模式）", remainSec: 300, steps: [], orcaBotName: 'Engineering Bot',
         svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#fff"/><rect x="1" y="1" width="8" height="8" fill="none" stroke="#000"/></svg>' };
     }
     if (name === 'wecom.state') {
       return {
-        version: '1.2.1', statusText: '运行中 · 已连接 2 个', online: 2, total: 2, queuedTotal: 0, inflightTotal: 0,
+        version: '1.4.0', statusText: "运行中 · 已连接 2 个", online: 2, total: 2, queuedTotal: 0, inflightTotal: 0,
         callbackPort: 51234, mcpPath: '~/.orca-wecom-connector/mcp-bridge.mjs',
         settings: { requestTimeoutSec: 900, queueConcurrency: 1, autoConnect: true },
         connections: [
-          { id: 'c_demo1', name: 'Engineering Bot', botIdMasked: 'wecom…abcd', orcaBotName: 'Engineering Bot', status: 'online', statusLabel: '在线', detail: '', queue: 0, inflight: 0, hasOwner: true, pairedOwner: true, ownerName: 'Demo User', ownerUserId: 'demo-…user', allowedUsers: [], lastActivityText: '10:00:12' },
-          { id: 'c_demo2', name: 'Operations Bot', botIdMasked: 'wecom…efgh', orcaBotName: 'Operations Bot', status: 'online', statusLabel: '在线', detail: '', queue: 0, inflight: 0, hasOwner: true, pairedOwner: true, ownerName: 'Demo User', ownerUserId: 'demo-…user', allowedUsers: [], lastActivityText: '10:00:09' }
+          { id: 'c_demo1', name: 'Engineering Bot', botIdMasked: 'wecom…abcd', orcaBotName: 'Engineering Bot', status: 'online', statusLabel: "在线", detail: '', queue: 0, inflight: 0, hasOwner: true, pairedOwner: true, ownerName: 'Demo User', ownerUserId: 'demo-…user', allowedUsers: [], lastActivityText: '10:00:12' },
+          { id: 'c_demo2', name: 'Operations Bot', botIdMasked: 'wecom…efgh', orcaBotName: 'Operations Bot', status: 'online', statusLabel: "在线", detail: '', queue: 0, inflight: 0, hasOwner: true, pairedOwner: true, ownerName: 'Demo User', ownerUserId: 'demo-…user', allowedUsers: [], lastActivityText: '10:00:09' }
         ]
       };
     }
     return { ok: true };
   }
 
+
+  function syncLocale() {
+    var next = currentLocale();
+    if (next === locale) return;
+    locale = next;
+    localizeStatic();
+    state.languageChanged = true;
+    state.lastQr = null;
+    renderBotSelect();
+    $('btnManualSave').textContent = state.manualBusy ? t("正在配置…") : t("添加并连接");
+    if (state.snapshot) render();
+    if (state.modalOpen) renderModal();
+    state.languageChanged = false;
+  }
+  if (api && typeof api.on === 'function') {
+    api.on('theme', syncLocale);
+  }
+  window.addEventListener('focus', syncLocale);
+  document.addEventListener('visibilitychange', syncLocale);
+  // Older hosts provide the locale on the next frame load. Also follow updates to the getter.
+  setInterval(syncLocale, 1000);
+  localizeStatic();
   loadBots();
   loadState();
 })();

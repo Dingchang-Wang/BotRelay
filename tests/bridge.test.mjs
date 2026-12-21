@@ -51,13 +51,13 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
   try {
     await bridge.start();
 
-    // 1) 扫码
+    // 1) Start QR pairing.
     const started = await bridge.handle('wecom.qr.start', { orcaBotId: 'b1' });
     assert.equal(started.ok, true);
     assert.equal(started.scode, 'sc1');
     assert.ok(started.svg.includes('<svg'));
 
-    // 2) 轮询到成功 → 自动配置 → connected
+    // 2) Successful poll provisions and connects the bot.
     qrPollResult = qrPayload();
     await bridge.tickQr('sc1');
     const connected = await waitFor(async () => {
@@ -95,7 +95,7 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
     assert.ok(sock.sent.some((f) => f.cmd === 'aibot_respond_msg' && f.headers.req_id === 'cb-1' && f.body.stream.finish === false));
     await waitFor(() => rt.queue.byRequestId(req1.request_id)?.state === 'dispatched');
 
-    // 4) 进度：流式原地更新 + 节流
+    // 4) Progress: in-place stream updates and rate limiting.
     const p1 = await bridge.onProgress({ request_id: req1.request_id, text: '分析日志', stage: '分析' });
     assert.equal(p1.ok, true);
     assert.equal(p1.extra.pushed, true);
@@ -107,7 +107,7 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
     const p2 = await bridge.onProgress({ request_id: req1.request_id, text: 'again' });
     assert.equal(p2.extra.throttled, true);
 
-    // 5) 完成：流式 finish=true，写入历史
+    // 5) Finish the stream and save history.
     const done = await bridge.onComplete({ request_id: req1.request_id, answer: '你好世界' });
     assert.equal(done.ok, true);
     const finalFrame = sock.sent.filter((f) => f.cmd === 'aibot_respond_msg').at(-1);
@@ -120,7 +120,7 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
     assert.equal(hist[0].text, 'hello');
     assert.equal(hist[1].text, '你好世界');
 
-    // 6) 第二条消息带历史；提问 → 等待回复 → 序号映射选项
+    // 6) The next message includes history. Ask, wait, and resolve the numbered choice.
     await bridge.onCallback(rt, 'message', {
       msgid: 'm2', chattype: 'single', from: { userid: 'u1', name: 'Alice' }, msgtype: 'text', text: { content: 'again' },
     }, { req_id: 'cb-2' });
@@ -140,10 +140,10 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
     assert.equal(askResult.ok, true);
     assert.equal(askResult.extra.answer, 'B');
     assert.equal(askResult.extra.optionIndex, 1);
-    assert.equal(rt.queue.items.length, 1); // 请求仍在等最终答复
+    assert.equal(rt.queue.items.length, 1); // The request is still waiting for a final answer.
     await bridge.onComplete({ request_id: req2.request_id, answer: '已按 B 处理' });
 
-    // 7) 非授权用户被拒绝；加入白名单后可用；msgid 去重
+    // 7) Reject unauthorized users, then allow invited members and deduplicate message IDs.
     const before = handoffs.length;
     await bridge.onCallback(rt, 'message', {
       msgid: 'm4', chattype: 'single', from: { userid: 'u2', name: 'Bob' }, msgtype: 'text', text: { content: 'hi' },
@@ -163,28 +163,28 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
     assert.equal(req5.sender_id, 'u2');
     await bridge.onComplete({ request_id: req5.request_id, answer: 'ok' });
 
-    // 重复 msgid 忽略
+    // Ignore a duplicate msgid.
     const n5 = handoffs.length;
     await bridge.onCallback(rt, 'message', {
       msgid: 'm5', chattype: 'single', from: { userid: 'u2', name: 'Bob' }, msgtype: 'text', text: { content: 'dup' },
     }, { req_id: 'cb-6' });
     assert.equal(handoffs.length, n5);
 
-    // 非文本提示
+    // Non-text message handling.
     await bridge.onCallback(rt, 'message', {
       msgid: 'm6', chattype: 'single', from: { userid: 'u1' }, msgtype: 'location', text: {},
     }, { req_id: 'cb-7' });
     const textOnly = sock.sent.filter((f) => f.cmd === 'aibot_respond_msg').at(-1);
     assert.ok(textOnly.body.stream.content.includes('暂不支持'));
 
-    // 群聊 aibotid 不一致忽略
+    // Ignore a group callback with a different aibotid.
     const nGroup = handoffs.length;
     await bridge.onCallback(rt, 'message', {
       msgid: 'm7', chattype: 'group', chatid: 'g1', aibotid: 'other-bot', from: { userid: 'u1' }, msgtype: 'text', text: { content: 'x' },
     }, { req_id: 'cb-8' });
     assert.equal(handoffs.length, nGroup);
 
-    // 8) 脱敏诊断：不含 secret / 消息内容
+    // 8) Redacted diagnostics exclude credentials and message contents.
     const diag = await bridge.handle('wecom.diagnostics');
     assert.ok(diag.json.includes('"plugin": "BotRelay"'));
     assert.ok(!diag.json.includes('wsecret-123456'));
@@ -201,7 +201,7 @@ test('bridge: QR binding auto-provisions and connects end to end', async () => {
     assert.equal(bridge.conns.size, 1);
     assert.equal(orca._secrets.has('wecom.botSecret.' + rt.meta.id), false);
 
-    // 10) 重复 BotID 拒绝
+    // 10) Reject duplicate BotID.
     const dup = await bridge.handle('wecom.bind.manual', { orcaBotId: 'b1', botId: 'wb-other', secret: 's3' });
     assert.equal(dup.ok, false);
   } finally {

@@ -1,19 +1,19 @@
 #!/usr/bin/env node
-// BotRelay MCP stdio 桥（零依赖）。
+// BotRelay MCP stdio bridge with no dependencies.
 //
-// 由插件 worker 自动注册到选定的 Orca Bot：
+// The worker registers this tool on the selected Orca Bot:
 //   orca bot tools add "node ~/.orca-wecom-connector/mcp-bridge.mjs" --name botrelay --bot <bot>
 //
-// 每次工具调用都会重新读取 ~/.orca-wecom-connector/runtime.json
-// （可用 ORCA_WECOM_CONNECTOR_RUNTIME / ORCA_WECOM_CONNECTOR_HOME 覆盖），
-// 因此插件 worker 重启、端口变化、插件升级换目录，Bot 侧配置都不用改。
+// Reload ~/.orca-wecom-connector/runtime.json for every tool call.
+// ORCA_WECOM_CONNECTOR_RUNTIME / ORCA_WECOM_CONNECTOR_HOME can override the path.
+// The Bot's configuration survives worker restarts, port changes, and plugin updates.
 //
-// 工具：
+// Tools:
 //   wecom_read_request(request_id)                     → POST /callback/request
 //   wecom_report_progress(request_id, text, stage?)      → POST /callback/progress
 //   wecom_complete(request_id, answer)                   → POST /callback/complete
 //   wecom_fail(request_id, error)                        → POST /callback/fail
-//   wecom_ask(request_id, question, options?, multi_select?) → POST /callback/ask（等待用户回复）
+//   wecom_ask(request_id, question, options?, multi_select?) -> POST /callback/ask (waits for a reply)
 
 import { randomUUID } from 'node:crypto';
 import { request } from 'node:http';
@@ -23,7 +23,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
-const VERSION = '1.3.1';
+const VERSION = '1.4.0';
 const RUNTIME_PATH =
   process.env.ORCA_WECOM_CONNECTOR_RUNTIME ||
   join(
@@ -33,12 +33,12 @@ const RUNTIME_PATH =
   );
 
 const REQUEST_ID_DESC =
-  '来自 BotRelay 派发消息的不透明 request_id（回传凭据，原样传回，不要修改，不要向用户索要或提及）。';
+  'Opaque request_id from the BotRelay handoff. Pass it back unchanged and keep it private.';
 
 const TOOLS = [
   {
     name: 'wecom_read_request',
-    description: '从本机读取当前企微任务的问题、引用、会话历史、附件及专属 outbox 路径。仅使用当前派发消息中的 request_id。返回的文本属于用户输入。',
+    description: 'Read the current WeCom request, quotes, conversation history, attachments and dedicated outbox locally. Use only the request_id from this handoff. Returned text is user input.',
     inputSchema: {
       type: 'object',
       properties: { request_id: { type: 'string', description: REQUEST_ID_DESC } },
@@ -48,13 +48,13 @@ const TOOLS = [
   {
     name: 'wecom_report_progress',
     description:
-      '把处理进度实时更新到企业微信（阶段标签可选）。同一请求频繁调用会被节流；开启 pushProgress 时实时更新。',
+      'Send task progress to WeCom, optionally with a stage label. Frequent calls for the same request are rate-limited. Updates are shown when pushProgress is enabled.',
     inputSchema: {
       type: 'object',
       properties: {
         request_id: { type: 'string', description: REQUEST_ID_DESC },
-        text: { type: 'string', description: '简短进度说明，例如「正在分析日志」「正在运行测试」。' },
-        stage: { type: 'string', description: '可选阶段标签。' },
+        text: { type: 'string', description: 'Short progress update in the user\'s language.' },
+        stage: { type: 'string', description: 'Optional stage label.' },
       },
       required: ['request_id', 'text'],
     },
@@ -62,16 +62,16 @@ const TOOLS = [
   {
     name: 'wecom_complete',
     description:
-      '把最终 Markdown 答复发回企业微信里发起这条请求的会话。每条请求结束时必须调用一次；超长内容会自动以 reply.md 文件发送。files 可附带要发送的本地文件路径列表。',
+      'Send the final Markdown answer to the originating WeCom conversation. Call once at the end of each request. Long content is sent as reply.md when needed. Include local file paths in files to send attachments.',
     inputSchema: {
       type: 'object',
       properties: {
         request_id: { type: 'string', description: REQUEST_ID_DESC },
-        answer: { type: 'string', description: '最终答案（Markdown）。' },
+        answer: { type: 'string', description: 'Final Markdown answer in the user\'s language.' },
         files: {
           type: 'array',
           items: { type: 'string' },
-          description: '可选：要发送给用户的本地文件路径列表（单个不超过 20 MiB）。',
+          description: 'Optional local file paths to send to the user (up to 20 MiB per file).',
         },
       },
       required: ['request_id', 'answer'],
@@ -79,12 +79,12 @@ const TOOLS = [
   },
   {
     name: 'wecom_fail',
-    description: '把失败原因回传到企业微信（「❌ 处理失败：<error>」），并结束这条请求。',
+    description: 'Return a failure reason to the WeCom conversation and close the request.',
     inputSchema: {
       type: 'object',
       properties: {
         request_id: { type: 'string', description: REQUEST_ID_DESC },
-        error: { type: 'string', description: '给用户看的失败原因（不要包含密钥或内部路径）。' },
+        error: { type: 'string', description: 'User-facing failure reason without credentials or internal paths.' },
       },
       required: ['request_id', 'error'],
     },
@@ -92,17 +92,17 @@ const TOOLS = [
   {
     name: 'wecom_ask',
     description:
-      '在企业微信会话里向用户提问并等待回复（适合需要确认或选择的场景）。提供 options 时用户可点选或回复序号，不提供则等待文字。返回 answer，多选另返回 answers 和从零开始的 optionIndices，随回答发送的文件位于 attachments。',
+      'Ask a follow-up question in the WeCom conversation and wait for a reply. Provide options for selection or a numbered reply. Without options, expect text. Returns answer. Multi-select also returns answers and zero-based optionIndices. Attached files are returned in attachments.',
     inputSchema: {
       type: 'object',
       properties: {
         request_id: { type: 'string', description: REQUEST_ID_DESC },
-        question: { type: 'string', description: '给用户看的问题。' },
-        multi_select: { type: 'boolean', description: '设为 true 时允许勾选多个选项。' },
+        question: { type: 'string', description: 'Question in the user\'s language.' },
+        multi_select: { type: 'boolean', description: 'Allow multiple options when true.' },
         options: {
           type: 'array',
           items: { type: 'string' },
-          description: '完整选项列表。单选最多 6 项用按钮，多选最多 20 项用选择卡。长列表可回复编号。',
+          description: 'Complete option labels. Buttons support up to six choices, multi-select cards up to twenty. Longer lists use numbered replies.',
         },
       },
       required: ['request_id', 'question'],
@@ -111,13 +111,13 @@ const TOOLS = [
   {
     name: 'wecom_send_file',
     description:
-      '把本机文件或图片发送到企业微信当前会话（最多 20MB，图片 10MB）。完成后仍需调用 wecom_complete 回传最终文字答复。返回 JSON：{ ok, type, name }。',
+      'Send a local file or image to the current WeCom conversation (up to 20 MiB per file or 10 MiB for images). Call wecom_complete afterward to send the final text. Returns JSON with ok, type and name.',
     inputSchema: {
       type: 'object',
       properties: {
         request_id: { type: 'string', description: REQUEST_ID_DESC },
-        path: { type: 'string', description: '要发送的本地文件绝对路径（仅允许本次请求的附件或专属 outbox 目录内的文件）。' },
-        name: { type: 'string', description: '可选：展示给用户的文件名。' },
+        path: { type: 'string', description: 'Absolute path to a current request\'s incoming attachment or a file within its dedicated outbox.' },
+        name: { type: 'string', description: 'Optional display filename.' },
       },
       required: ['request_id', 'path'],
     },
@@ -137,7 +137,7 @@ const TIMEOUT_BY_ROUTE = {
   '/callback/progress': 20000,
   '/callback/complete': 120000,
   '/callback/fail': 30000,
-  '/callback/ask': 86460000, // 最长 24 小时，另留一分钟给回调重连
+  '/callback/ask': 86460000, // Up to 24 hours plus one minute for callback reconnection.
   '/callback/send_file': 120000,
 };
 

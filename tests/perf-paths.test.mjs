@@ -12,7 +12,7 @@ test('bridge: dispatch does not wait for stream ack roundtrip', async () => {
   const prevHome = process.env.ORCA_WECOM_CONNECTOR_HOME;
   process.env.ORCA_WECOM_CONNECTOR_HOME = tmp;
   const prevDelay = FakeSocket.ackDelayMs;
-  FakeSocket.ackDelayMs = 120; // 模拟慢网络回执
+  FakeSocket.ackDelayMs = 120; // Simulate slow network acknowledgements.
 
   const orca = makeFakeOrca();
   let dispatchedAt = 0;
@@ -55,7 +55,7 @@ test('bridge: dispatch does not wait for stream ack roundtrip', async () => {
     assert.ok(performance.now() - ackStart >= 100, 'ack roundtrip should still complete in background');
     assert.equal(item.stream.supported, true);
 
-    // 清理：完成该请求
+    // Complete the request during cleanup.
     const requestId = item.request_id;
     await bridge.onComplete({ request_id: requestId, answer: 'done' });
     assert.equal(rt.queue.items.length, 0);

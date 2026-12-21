@@ -114,7 +114,7 @@ test('bridge: outbound files, long reply as reply.md, stream timeout fallback', 
     const req1 = handoffs[0].body.request_id;
     const filePath = path.join(handoffs[0].body.outbox, 'report.png');
     await fs.writeFile(filePath, ctx.png);
-    // 白名单外路径应被拒绝
+    // Reject paths outside the allowlist.
     const outsidePath = path.join(tmp, 'outside.txt');
     await fs.writeFile(outsidePath, 'secret');
     const rejected = await bridge.onComplete({ request_id: req1, answer: 'x', files: [outsidePath] });
@@ -127,7 +127,7 @@ test('bridge: outbound files, long reply as reply.md, stream timeout fallback', 
     assert.equal(finalFrame.body.stream.finish, true);
     assert.equal(finalFrame.body.stream.content, '文件如下');
 
-    // 3800–16000 字区间：流式按 20KB 字节上限完整发送，不再截断
+    // Complete streams within the 20 KB byte limit without truncating CJK text.
     await bridge.onCallback(rt, 'message', {
       msgid: 'm-mid', chattype: 'single', from: { userid: 'u1' }, msgtype: 'text', text: { content: 'mid' },
     }, { req_id: 'cb-mid' });
@@ -140,20 +140,20 @@ test('bridge: outbound files, long reply as reply.md, stream timeout fallback', 
     assert.equal(midFinal.body.stream.content, midAnswer);
     assert.ok(!midFinal.body.stream.content.includes('…'));
 
-    // 超过 19000 字节（CJK）→ reply.md 附件 + 摘要
+    // Over 19000 bytes of CJK text: reply.md plus summary.
     await bridge.onCallback(rt, 'message', {
       msgid: 'm-long', chattype: 'single', from: { userid: 'u1' }, msgtype: 'text', text: { content: 'long' },
     }, { req_id: 'cb-long' });
     await waitFor(() => handoffs.length === 3);
     const req2 = handoffs[2].body.request_id;
-    const longAnswer = '长内容'.repeat(4000); // 12000 字，36000 字节 > 19000
+    const longAnswer = '长内容'.repeat(4000); // 12000 characters, 36000 bytes > 19000.
     const longRes = await bridge.onComplete({ request_id: req2, answer: longAnswer });
     assert.equal(longRes.ok, true);
     assert.ok(sock.sent.some((f) => f.cmd === 'aibot_send_msg' && f.body.msgtype === 'file' && f.body.file.media_id === 'media-1'));
     const longFinal = sock.sent.filter((f) => f.cmd === 'aibot_respond_msg').at(-1);
     assert.ok(longFinal.body.stream.content.includes('reply.md'));
 
-    // 超过流式安全时限 → 主动推送 markdown，不再 finish 流式
+    // After the stream deadline, use a proactive Markdown message.
     await bridge.onCallback(rt, 'message', {
       msgid: 'm-old', chattype: 'single', from: { userid: 'u1' }, msgtype: 'text', text: { content: 'slow' },
     }, { req_id: 'cb-old' });
@@ -173,7 +173,7 @@ test('bridge: ask card event, stop card auth and stop, context lines, pairing, p
   const ctx = await setup();
   try {
     const { bridge, rt, sock, handoffs } = ctx;
-    // 已经私聊配对的所有者 u1
+    // Owner u1 has completed private pairing.
     await bridge.onCallback(rt, 'message', {
       msgid: 'm-ask', chattype: 'single', from: { userid: 'u1', name: 'Alice' }, msgtype: 'text', text: { content: 'ask' },
     }, { req_id: 'cb-ask' });
@@ -183,7 +183,7 @@ test('bridge: ask card event, stop card auth and stop, context lines, pairing, p
     await waitFor(() => rt.pendingAsks.size === 1);
     const cardMsg = sock.sent.filter((f) => f.cmd === 'aibot_send_msg' && f.body.msgtype === 'template_card').at(-1);
     const taskId = cardMsg.body.template_card.task_id;
-    // 未授权用户点击按钮
+    // An unauthorized user clicks a button.
     await bridge.onCallback(rt, 'event', {
       from: { userid: 'u2' }, chattype: 'single',
       event: { eventtype: 'template_card_event', template_card_event: { event_key: 'opt_0', task_id: taskId } },
@@ -192,7 +192,7 @@ test('bridge: ask card event, stop card auth and stop, context lines, pairing, p
     const badUpdate = sock.sent.filter((f) => f.cmd === 'aibot_respond_update_msg').at(-1);
     assert.equal(badUpdate.body.template_card.main_title.title, '无权限');
     assert.deepEqual(badUpdate.body.userids, ['u2']);
-    // 所有者点击 B
+    // The owner selects B.
     await bridge.onCallback(rt, 'event', {
       from: { userid: 'u1' }, chattype: 'single',
       event: { eventtype: 'template_card_event', template_card_event: { event_key: 'opt_1', task_id: taskId } },
@@ -204,7 +204,7 @@ test('bridge: ask card event, stop card auth and stop, context lines, pairing, p
     assert.equal(okUpdate.body.template_card.main_title.title, '已回复');
     await bridge.onComplete({ request_id: req1, answer: 'done ask' });
 
-    // Stop 卡片
+    // Stop card.
     await bridge.onCallback(rt, 'message', {
       msgid: 'm-stop', chattype: 'single', from: { userid: 'u1' }, msgtype: 'text', text: { content: 'work' },
     }, { req_id: 'cb-stop' });
@@ -214,13 +214,13 @@ test('bridge: ask card event, stop card auth and stop, context lines, pairing, p
     const stopTask = stopFrame.body.template_card.task_id;
     assert.match(stopTask, /^stop_[0-9a-f]+$/);
     assert.ok(!JSON.stringify(stopFrame).includes(req2));
-    // 非授权停止
+    // Unauthorized stop.
     await bridge.onCallback(rt, 'event', {
       from: { userid: 'u2' }, chattype: 'single',
       event: { eventtype: 'template_card_event', template_card_event: { event_key: 'stop', task_id: stopTask } },
     }, { req_id: 'ev-stop-bad' });
     assert.equal(rt.queue.items.length, 1);
-    // 授权停止
+    // Authorized stop.
     await bridge.onCallback(rt, 'event', {
       from: { userid: 'u1' }, chattype: 'single',
       event: { eventtype: 'template_card_event', template_card_event: { event_key: 'stop', task_id: stopTask } },
@@ -232,7 +232,7 @@ test('bridge: ask card event, stop card auth and stop, context lines, pairing, p
     assert.equal(late.ok, true);
     assert.equal(late.extra.duplicate, true);
 
-    // 仅传递用户主动引用的消息
+    // Pass only messages explicitly quoted by the user.
     await bridge.onCallback(rt, 'message', {
       msgid: 'g-ctx', chattype: 'group', chatid: 'g1', aibotid: rt.meta.botId,
       from: { userid: 'u2', name: 'Bob' }, msgtype: 'text', text: { content: '背景信息' },
@@ -249,7 +249,7 @@ test('bridge: ask card event, stop card auth and stop, context lines, pairing, p
     assert.ok(!JSON.stringify(groupBody).includes('背景信息'));
     await bridge.onComplete({ request_id: groupBody.request_id, answer: 'ok group' });
 
-    // 配对码重新绑定 owner 为 u2
+    // Re-pair owner as u2.
     assert.equal((await bridge.updateConnection({ id: rt.meta.id, regeneratePairing: true })).ok, false);
     assert.ok((await bridge.updateConnection({ id: rt.meta.id, resetOwner: true })).ok);
     const code = rt.pairing.snapshot().pairingCode;
@@ -261,7 +261,7 @@ test('bridge: ask card event, stop card auth and stop, context lines, pairing, p
     const pairReply = sock.sent.filter((f) => f.cmd === 'aibot_respond_msg').at(-1);
     assert.ok(pairReply.body.stream.content.includes('所有者'));
 
-    // 诊断脱敏：不含名字、消息内容、secret、日志
+    // Diagnostics exclude names, message contents, credentials, and logs.
     const diag = await bridge.handle('wecom.diagnostics');
     assert.ok(diag.json.includes('"plugin": "BotRelay"'));
     assert.ok(diag.json.includes('"apiErrors"'));
@@ -278,7 +278,7 @@ test('bridge: ask card event, stop card auth and stop, context lines, pairing, p
     await ctx.cleanup();
   }
 
-  // Bot 暂停
+  // Paused Bot.
   const paused = await setup({ paused: true });
   try {
     const { bridge, rt, sock, handoffs } = paused;
@@ -297,7 +297,7 @@ test('bridge: attachment cleanup, pending ask not timed out, manual bind failure
   const ctx = await setup();
   try {
     const { bridge, rt, handoffs, orca } = ctx;
-    // 附件清理：旧目录被删，新目录保留；超容量删最旧
+    // Delete old attachment directories, retain recent ones, and enforce size limits.
     const oldDir = path.join(bridge.attachmentsRoot, 'c_test', 'old-dir');
     const newDir = path.join(bridge.attachmentsRoot, 'c_test', 'new-dir');
     await fs.mkdir(oldDir, { recursive: true });
@@ -310,7 +310,7 @@ test('bridge: attachment cleanup, pending ask not timed out, manual bind failure
     assert.equal(cleaned.removed, 1);
     await assert.rejects(() => fs.stat(oldDir));
     await fs.stat(newDir);
-    // 容量上限
+    // Storage limit.
     const bigDir = path.join(bridge.attachmentsRoot, 'c_test', 'big');
     await fs.mkdir(bigDir, { recursive: true });
     await fs.writeFile(path.join(bigDir, 'c.bin'), Buffer.alloc(2000));
@@ -320,7 +320,7 @@ test('bridge: attachment cleanup, pending ask not timed out, manual bind failure
     assert.ok(cleaned.removed >= 1);
     assert.ok(cleaned.remainingBytes <= 2500);
 
-    // 等待提问的请求不被 requestTimeoutSec 提前超时
+    // Active questions do not expire early due to requestTimeoutSec.
     await bridge.onCallback(rt, 'message', {
       msgid: 'm-pending', chattype: 'single', from: { userid: 'u1' }, msgtype: 'text', text: { content: 'ask later' },
     }, { req_id: 'cb-pending' });
@@ -334,7 +334,7 @@ test('bridge: attachment cleanup, pending ask not timed out, manual bind failure
     assert.ok(rt.queue.byRequestId(reqId), 'pending ask request should not be timed out');
     const askMsg = ctx.sock.sent.filter((f) => f.cmd === 'aibot_send_msg' && f.body.msgtype === 'template_card').at(-1);
     assert.ok(askMsg);
-    // 直接通过文本回复结束提问
+    // Complete a question with a text reply.
     await bridge.onCallback(rt, 'message', {
       msgid: 'm-ans', chattype: 'single', from: { userid: 'u1' }, msgtype: 'text', text: { content: '1' },
     }, { req_id: 'cb-ans' });

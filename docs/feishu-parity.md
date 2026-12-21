@@ -1,25 +1,25 @@
-# BotRelay 与 Orca 飞书连接器
+# BotRelay and Orca’s native Feishu connector
 
-[返回使用指南](guide.md)
+[User guide](guide.md) · [简体中文](feishu-parity.zh-CN.md)
 
-BotRelay 通过企业微信 API 模式智能机器人接收消息。下表列出从原生飞书连接器切换时值得核对的操作。实际可用性取决于企业配置和所选 Bot。
+BotRelay uses WeCom API-mode smart bots. Availability depends on enterprise settings and the selected Orca Bot.
 
-| 操作 | BotRelay 的处理方式 |
+| Operation | BotRelay behavior |
 | --- | --- |
-| 连接与配对 | 选择 Bot，扫码创建或手动填写凭证，私聊验证所有者 |
-| 私聊、群聊 | 按连接授权成员和群聊，群里通过 @ 发起请求 |
-| 连续对话 | 每次请求单独派发，同一会话按顺序处理，通过本机 MCP 提供近期历史和引用消息 |
-| 进度与结果 | Bot 调用工具更新进度、发回正文或文件，长文本优先作为文件发送 |
-| 主动追问 | 发起人用卡片、编号、文字或附件回答，支持多选 |
-| 原生权限和问答 | 在 Orca 中确认。企微普通回复无法为本机工具授权 |
-| 取消任务 | 排队期间可移除请求。派发后可以停止接收，实际中断在 Orca 操作 |
-| 断线与恢复 | 本地队列持久化，恢复后等待已派发任务的回调，避免重复执行 |
+| Connection and pairing | Choose a Bot, scan a QR code or enter credentials, then verify the owner privately |
+| Private and group chats | Manage member/group access per connection. Mention the bot in groups |
+| Ongoing conversation | Separate handoff for each request, sequential processing per chat, recent history and quotes via local MCP |
+| Progress and results | Bot tools return progress, answers and files. Long answers can be delivered as Markdown files |
+| Follow-up questions | Cards, numbered replies, text and attachments with multiple selections |
+| Native approvals and questions | Confirm in Orca |
+| Task cancellation | Cancel queued requests. Stop receiving dispatched replies. Interrupt the actual task in Orca |
+| Reconnection | Persist queues and wait for callbacks from previously dispatched tasks |
 
-## 真机验收
+## Real-device verification
 
-1. 扫码绑定并完成私聊配对。确认未授权用户无法提问，授权群的成员能在该群 @ 机器人。
-2. 从两个会话分别发送带附件的问题，核对回复和文件都回到对应会话。
-3. 让 Bot 通过 `wecom_ask` 提供多个选项，核对发起人能选择多项，其他成员的消息独立排队。
-4. 触发需要工具授权的操作，在 Orca 中确认或拒绝。检查企微普通回复不会变成授权。
-5. 分别对排队和执行中的请求点击操作按钮，检查提示与 Orca 实际执行状态一致。
-6. 断开再恢复连接，检查已交给 Bot 的请求没有被重复派发。
+1. Scan and pair privately. Verify access restrictions and group mentions.
+2. Send messages with files from two chats and confirm replies arrive in the correct conversations.
+3. Ask via `wecom_ask` with several options. Verify multiple selections and independently queued messages from other members.
+4. Trigger a native tool approval and confirm or decline in Orca. Verify that a normal WeCom reply does not grant authorization.
+5. Use the task action button on queued and running requests. Check the feedback against the real task state in Orca.
+6. Disconnect and reconnect. Verify that already dispatched requests are not sent again.

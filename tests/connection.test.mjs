@@ -48,7 +48,7 @@ test('connection: subscribe, online, callback, stream reply, ack frames', async 
   assert.equal(finalFrame.body.stream.finish, true);
   assert.equal(finalFrame.body.stream.content, 'done');
 
-  // 主动推送分段
+  // Segment proactive messages.
   const long = Array.from({ length: 200 }, (_, i) => `x${i} `.repeat(10)).join('\n');
   const sent = await conn.sendMarkdown('u1', long);
   assert.equal(sent.ok, true);
@@ -149,7 +149,7 @@ test('connection: template cards, media upload/send, api errors, replaced event'
   assert.equal(frame.cmd, 'aibot_respond_update_msg');
   assert.equal(frame.body.response_type, 'update_template_card');
 
-  // 600KB → 2 个分片
+  // 600 KB produces two chunks.
   const buf = Buffer.alloc(600 * 1024, 7);
   const uploaded = await conn.uploadMedia(buf, { type: 'file', filename: 'big.bin' });
   assert.equal(uploaded.media_id, 'media-1');
@@ -168,7 +168,7 @@ test('connection: template cards, media upload/send, api errors, replaced event'
   assert.equal(frame.body.msgtype, 'file');
   assert.equal(frame.body.file.media_id, 'media-1');
 
-  // 服务端踢下线事件：进入 replaced 且不再重连
+  // A server replacement event sets replaced and disables reconnection.
   sock.push({ cmd: 'aibot_event_callback', headers: { req_id: 'ev' }, body: { event: { eventtype: 'disconnected_event' } } });
   await waitFor(() => conn.status === CONN_STATUS.REPLACED);
   assert.equal(conn.snapshot().statusLabel, '已在别处连接');
@@ -210,7 +210,7 @@ test('connection: concurrent requests sharing a callback req_id are serialized',
       this.sent.push(obj);
       if (obj.cmd === 'aibot_subscribe') return super.send(data);
       acks.push(obj);
-      // 第一条延迟 30ms 回执，验证第二条不会覆盖 pending
+      // Delay the first ACK by 30 ms to verify the second does not overwrite pending.
       setTimeout(() => {
         this.onmessage?.({ data: JSON.stringify({ headers: { req_id: obj.headers.req_id }, errcode: 0, errmsg: 'ok' }) });
       }, acks.length === 1 ? 30 : 0);
@@ -230,7 +230,7 @@ test('connection: concurrent requests sharing a callback req_id are serialized',
   assert.equal(r2.ok, true);
   assert.deepEqual(order, ['first', 'second']);
   assert.equal(acks.length, 2);
-  // 第二条必须在第一条回执之后才发出
+  // Send the second request only after the first ACK.
   const idxSecond = conn.pending.size;
   assert.equal(idxSecond, 0);
   conn.stop();

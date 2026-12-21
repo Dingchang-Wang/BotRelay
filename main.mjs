@@ -31,7 +31,7 @@ import {
 } from './lib/media.mjs';
 import { fitsAskCard, buildAskCard, buildVoteCard, cardChoices, numberedChoices, buildResultCard, buildStopCard, newTaskId } from './lib/cards.mjs';
 
-export const PLUGIN_VERSION = '1.3.1';
+export const PLUGIN_VERSION = '1.4.0';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -106,7 +106,7 @@ export function normalizeSettings(raw = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// 纯逻辑
+// Pure functions
 // ---------------------------------------------------------------------------
 
 export function chatKeyOf(body) {
@@ -173,7 +173,7 @@ export function isAllowedSender(meta, senderId) {
   return Array.isArray(meta.allowedUsers) && meta.allowedUsers.includes(id);
 }
 
-/** 解析用户对 wecom_ask 的回复：序号映射到选项，否则返回原文本。 */
+/** Parse a wecom_ask reply: map numbered choices to options, otherwise use the original text. */
 export function parseAskReply(text, options = []) {
   const raw = String(text ?? '').trim();
   const list = Array.isArray(options) ? options : [];
@@ -212,7 +212,7 @@ export function canAsk(meta, senderId, chatKey) {
       meta.allowedGroups?.includes(chatIdOf(chatKey)));
 }
 
-/** 群聊开头的 @ 机器人 mention 剥离（仅剥离开头一个）。 */
+/** Strip only the leading bot mention in a group message. */
 export function stripGroupMention(text) {
   return String(text ?? '').replace(/^@[^\s@]{1,40}[\s ]+/u, '').trimStart();
 }
@@ -242,7 +242,7 @@ function uniqueName(base, existing) {
 }
 
 // ---------------------------------------------------------------------------
-// 运行时容器
+// Runtime container
 // ---------------------------------------------------------------------------
 
 export class Bridge {
@@ -262,7 +262,7 @@ export class Bridge {
     this.startedAt = this.now();
 
     this.log = new LogRing({
-      sink: (line) => { try { this.orca?.log?.(line); } catch { /* 已卸载 */ } },
+      sink: (line) => { try { this.orca?.log?.(line); } catch { /* Already unloaded */ } },
       extraSecrets: () => [...this.#secretCache.values()],
     });
     this.cliApi = deps.cliApi ?? cliApiDefault;
@@ -298,7 +298,7 @@ export class Bridge {
     this.stopped = false;
   }
 
-  // ------------------------------------------------------------------ 启停
+  // Startup and shutdown
 
   async start() {
     const [settings] = await Promise.all([
@@ -317,15 +317,15 @@ export class Bridge {
     this.drainTimer = this.timers.setInterval(() => {
       for (const rt of this.conns.values()) {
         if (rt.queue.pendingCount > 0 && rt.conn?.online) {
-          this.drain(rt).catch((err) => this.log.error(`[${rt.meta.name}] 补派发失败：${formatError(err)}`));
+          this.drain(rt).catch((err) => this.log.error(`[${rt.meta.name}] Retry dispatch failed: ${formatError(err)}`));
         }
       }
     }, 1000);
     this.drainTimer?.unref?.();
-    this.sweepTimer = this.timers.setInterval(() => { this.sweep().catch((e) => this.log.error(`巡检失败：${formatError(e)}`)); }, 5000);
+    this.sweepTimer = this.timers.setInterval(() => { this.sweep().catch((e) => this.log.error(`Maintenance sweep failed: ${formatError(e)}`)); }, 5000);
     this.sweepTimer?.unref?.();
     this.#subscribeSettings();
-    this.log.info(`插件已启动 · 版本 ${PLUGIN_VERSION} · 连接 ${this.conns.size} 条 · MCP=${this.mcpPath}`);
+    this.log.info(`Plugin started · version ${PLUGIN_VERSION} · connections ${this.conns.size} · MCP=${this.mcpPath}`);
     this.#broadcastStatus();
   }
 
@@ -359,7 +359,7 @@ export class Bridge {
     await Promise.allSettled([this.connectionsPersistChain, ...this.queuePersistChains.values(),
       ...this.historyPersistChains.values(), ...this.dedupePersistChains.values()]);
     await removeRuntimeDescriptor().catch(() => {});
-    this.log.info('插件已停止。');
+    this.log.info('Plugin stopped.');
   }
 
   async #readSettings() {
@@ -378,7 +378,7 @@ export class Bridge {
         if (v === undefined) v = await api.get(key);
         if (v !== undefined && v !== null) out[key] = v;
       } catch (err) {
-        this.log.warn(`读取设置 ${key} 失败，使用默认值：${formatError(err)}`);
+        this.log.warn(`Could not read setting ${key}; using default: ${formatError(err)}`);
       }
     }));
     return out;
@@ -389,24 +389,24 @@ export class Bridge {
     if (!api || typeof api.onDidChange !== 'function') return;
     try {
       this.settingsSubscription = api.onDidChange(() => {
-        this.reloadSettings('Orca 设置已变更').catch((err) => this.log.warn(`重读设置失败：${formatError(err)}`));
+        this.reloadSettings('Orca settings changed').catch((err) => this.log.warn(`Could not reload settings: ${formatError(err)}`));
       });
     } catch (err) {
-      this.log.warn(`订阅设置变化失败（不影响使用）：${formatError(err)}`);
+      this.log.warn(`Settings subscription unavailable: ${formatError(err)}`);
     }
   }
 
-  async reloadSettings(reason = '设置已重载', { reconnectOnGatewayChange = true } = {}) {
+  async reloadSettings(reason = 'Settings reloaded', { reconnectOnGatewayChange = true } = {}) {
     const before = { ...this.settings };
     const raw = await this.#readSettings();
     const gwProblem = gatewayUrlProblem(raw.gatewayUrl);
-    if (gwProblem) this.log.warn(`设置 gatewayUrl 无效（${gwProblem}），已回退默认网关 ${GATEWAY_DEFAULT}。`);
+    if (gwProblem) this.log.warn(`Invalid gatewayUrl (${gwProblem}). Using default gateway ${GATEWAY_DEFAULT}.`);
     this.settings = normalizeSettings(raw);
     for (const rt of this.conns.values()) rt.queue.concurrency = this.settings.queueConcurrency;
     if (before.queueConcurrency !== this.settings.queueConcurrency) {
-      this.log.info(`${reason}：每条连接并发 ${before.queueConcurrency} → ${this.settings.queueConcurrency}`);
+      this.log.info(`${reason}: concurrency per connection ${before.queueConcurrency} → ${this.settings.queueConcurrency}`);
     } else {
-      this.log.info(`${reason}：已重读设置。`);
+      this.log.info(`${reason}: settings reloaded.`);
     }
     if (reconnectOnGatewayChange && before.gatewayUrl !== this.settings.gatewayUrl) {
       let reconnected = 0;
@@ -416,7 +416,7 @@ export class Bridge {
         await this.connect(rt.meta.id).catch(() => {});
         reconnected += 1;
       }
-      this.log.info(`网关地址已变更，已重连 ${reconnected} 条连接（${this.settings.gatewayUrl || GATEWAY_DEFAULT}）。`);
+      this.log.info(`Gateway changed. Reconnected ${reconnected} connections (${this.settings.gatewayUrl || GATEWAY_DEFAULT}).`);
     }
     this.#broadcastStatus();
     return { ...this.settings };
@@ -428,13 +428,13 @@ export class Bridge {
       const saved = await this.orca.storage.get(K.CONNECTIONS);
       if (Array.isArray(saved)) list = saved;
     } catch (err) {
-      this.log.error(`读取连接列表失败：${formatError(err)}`);
+      this.log.error(`Could not read connections: ${formatError(err)}`);
     }
     let migrated = false;
     for (const meta of list) {
       if (!meta || typeof meta !== 'object' || !meta.id) continue;
       let secret = null;
-      try { secret = await this.orca.secrets.get(K.SECRET_PREFIX + meta.id); } catch { /* 密钥库不可用 */ }
+      try { secret = await this.orca.secrets.get(K.SECRET_PREFIX + meta.id); } catch { /* Secret store unavailable */ }
       if (secret) this.#secretCache.set(meta.id, secret);
       if ('pairingCode' in meta) migrated = true;
       const rt = this.#newRuntime({
@@ -453,7 +453,7 @@ export class Bridge {
       } catch {
         rt.queueUnavailable = true;
         rt.meta.detail = '无法读取本地队列，请检查存储后重启插件。';
-        this.log.error(`[${rt.meta.name}] 无法恢复队列，已保留原始记录并暂停派发。`);
+        this.log.error(`[${rt.meta.name}] Could not restore queue. Original records kept and dispatch paused.`);
       }
       this.conns.set(meta.id, rt);
     }
@@ -536,7 +536,7 @@ export class Bridge {
       () => this.conns.get(connectionId) === rt && !rt.removing,
       (rows) => rt.store.write(rows),
     );
-    next.catch((err) => this.log.warn(`保存本地队列失败：${formatError(err)}`));
+    next.catch((err) => this.log.warn(`Could not save local queue: ${formatError(err)}`));
     return next;
   }
 
@@ -552,7 +552,7 @@ export class Bridge {
         this.#trackAsk(rt, item, item.waitingAsk);
       }
     }
-    if (keep.length) this.log.info(`[${rt.meta.name}] 已恢复 ${rt.queue.pendingCount} 条排队任务、${rt.queue.inflightCount} 条在途任务。`);
+    if (keep.length) this.log.info(`[${rt.meta.name}] Restored ${rt.queue.pendingCount} queued and ${rt.queue.inflightCount} in-flight requests.`);
   }
 
   async #startCallbackServer() {
@@ -571,14 +571,14 @@ export class Bridge {
         log: this.log,
       });
     } catch (err) {
-      this.log.error(`本地回调服务启动失败（端口 ${port}）：${formatError(err)}。请在设置里换一个 callbackPort 或改为 0。`);
+      this.log.error(`Could not start callback service on port ${port}): ${formatError(err)}. Choose another callbackPort or use 0 in settings.`);
       return;
     }
     try {
       await writeRuntimeDescriptor({ callbackUrl: this.callback.url, token: this.callback.token, version: PLUGIN_VERSION });
-      this.log.info(`本地回调服务已启动：127.0.0.1:${this.callback.port}（runtime.json 已更新）`);
+      this.log.info(`Callback service started: 127.0.0.1:${this.callback.port} (runtime.json updated)`);
     } catch (err) {
-      this.log.error(`写入 runtime.json 失败：${formatError(err)}`);
+      this.log.error(`Could not write runtime.json: ${formatError(err)}`);
     }
   }
 
@@ -586,13 +586,13 @@ export class Bridge {
     try {
       const r = await installMcpBridge(this.mcpSourcePath);
       this.mcpReady = true;
-      this.log.info(`MCP 桥稳定副本${r.written ? '已更新' : '已就绪'}：${r.path}`);
+      this.log.info(`Stable MCP script ${r.written ? 'updated' : 'ready'}: ${r.path}`);
     } catch (err) {
-      this.log.warn(`复制 MCP 桥到稳定路径失败：${formatError(err)}。`);
+      this.log.warn(`Could not copy MCP script to stable path: ${formatError(err)}.`);
     }
   }
 
-  // ------------------------------------------------------------ 连接生命周期
+  // Connection lifecycle
 
   async connect(connectionId) {
     const rt = this.conns.get(connectionId);
@@ -604,7 +604,7 @@ export class Bridge {
       rt.secret = secret || null;
     }
     if (!rt.secret) {
-      this.log.error(`[${rt.meta.name}] 无法连接：缺少 Secret，请在连接设置中更新。`);
+      this.log.error(`[${rt.meta.name}] Cannot connect. Update the missing Secret in connection settings.`);
       return { ok: false, error: '缺少 Secret' };
     }
 
@@ -632,7 +632,7 @@ export class Bridge {
         }
         this.#broadcastStatus();
         if (status === CONN_STATUS.AUTH_FAILED) {
-          this.notify(`[${rt.meta.name}] 企业微信认证失败`, detail || '请在连接设置中更新 Secret');
+          this.notify(`[${rt.meta.name}] WeCom authentication failed`, detail || 'Update the Secret in connection settings');
         }
         if (status === CONN_STATUS.ONLINE) {
           this.drain(rt).catch(() => {});
@@ -745,7 +745,7 @@ export class Bridge {
     if (this.apiErrors.length > 20) this.apiErrors.splice(0, this.apiErrors.length - 20);
   }
 
-  /** 每会话 28 条/分钟、每个机器人连接约 950 条/小时 的发送节流。 */
+  /** Rate limit: 28 messages/minute per chat and approximately 950/hour per bot connection. */
   async #waitSendSlot(rt, chatKey) {
     const now = this.now();
     rt.hourSends = (rt.hourSends || []).filter((t) => now - t < 60 * 60 * 1000);
@@ -782,7 +782,7 @@ export class Bridge {
       if (item && rt.queue.byRequestId(item.request_id) !== item) return { ok: false, error: '任务已结束' };
       let r = await rt.conn.sendMedia(chatIdOf(chatKey), type, uploaded.media_id);
       if (!r?.ok && r?.errcode !== -2 && type === 'image') {
-        // 图片发送被拒时降级为文件发送
+        // Fall back to a file if sending the image fails.
         const up2 = await rt.conn.uploadMedia(buffer, { type: 'file', filename: name });
         if (item && rt.queue.byRequestId(item.request_id) !== item) return { ok: false, error: '任务已结束' };
         r = await rt.conn.sendMedia(chatIdOf(chatKey), 'file', up2.media_id);
@@ -800,8 +800,8 @@ export class Bridge {
   }
 
   /**
-   * 出站文件白名单：只允许发送附件目录（用户发来的附件）与 outbox 目录内的文件，
-   * 防止被提示注入的 Bot 读取本机任意敏感文件外传。使用 realpath 防符号链接逃逸。
+   * Outbound file allowlist: inbound attachments and the designated outbox.
+   * Use realpath checks to limit file disclosure through prompt injection or symlink traversal.
    */
   #outboxFor(item) {
     if (!item.localRequest) return this.outboxRoot;
@@ -860,7 +860,7 @@ export class Bridge {
     }
   }
 
-  /** 清理入站附件：超过 TTL 或超过总容量上限时删除最旧的目录。 */
+  /** Remove the oldest inbound attachment directories when TTL or storage budgets are exceeded. */
   async cleanupAttachments({ ttlMs = ATTACHMENT_TTL_MS, maxBytes = ATTACHMENT_MAX_BYTES, now = this.now() } = {}) {
     const dirSize = async (dir) => {
       let total = 0;
@@ -969,7 +969,7 @@ export class Bridge {
     return { removed, remainingBytes: total, outboxBytes };
   }
 
-  // ------------------------------------------------------------ 入站消息
+  // Inbound messages
 
   async #listBotsCached(force = false) {
     if (!force && this.botsCache.bots && this.now() - this.botsCache.at < 15000) {
@@ -1031,7 +1031,7 @@ export class Bridge {
     let result;
     try {
       await this.#persistConnections();
-      this.log.info(`[${rt.meta.name}] 已通过私聊配对绑定所有者。`);
+      this.log.info(`[${rt.meta.name}] Owner linked by private pairing.`);
       result = '已绑定为所有者。现在可以在这里提问，或在群里 @ 我。工具授权请在 Orca 中确认。';
     } catch {
       rt.meta = previous;
@@ -1053,7 +1053,7 @@ export class Bridge {
     if (kind === 'event') return this.onEvent(rt, body, headers);
     const key = chatKeyOf(body);
     if (!sender.id || !key || sender.id.length > 256 || chatIdOf(key).length > 256) return;
-    // 串行接收同一会话的消息，慢附件不会被后发的文字抢先派发。
+    // Serialize intake per conversation so a slow attachment cannot be overtaken by later text.
     const prev = rt.intake.get(key) ?? Promise.resolve();
     const run = prev.catch(() => {}).then(() => this.#intakeMessage(rt, body, headers));
     rt.intake.set(key, run);
@@ -1096,21 +1096,21 @@ export class Bridge {
     const chatKey = chatKeyOf(body);
 
     if (!chatKey) {
-      this.log.warn(`[${rt.meta.name}] 无法识别会话（缺 chatid / userid），忽略该消息。`);
+      this.log.warn(`[${rt.meta.name}] Ignoring message with missing chatid or userid.`);
       return;
     }
 
     const owner = checkGroupOwnership({ chatKey, body, botId: rt.meta.botId });
     if (owner === 'mismatch') {
-      this.log.info(`[${rt.meta.name}] 忽略群消息：aibotid=${maskId(body?.aibotid)} 不属于本连接。`);
+      this.log.info(`[${rt.meta.name}] Ignoring group message with aibotid=${maskId(body?.aibotid)} belonging to another connection.`);
       return;
     }
     if (owner === 'missing') {
-      this.log.warn(`[${rt.meta.name}] 群消息缺少 aibotid 字段，按兼容模式放行。`);
+      this.log.warn(`[${rt.meta.name}] Group message has no aibotid. Allowing in compatibility mode.`);
     }
 
     if (!(await this.#seenOnce(rt, msgid))) {
-      this.log.info(`[${rt.meta.name}] 重复消息已忽略（msgid=${maskId(msgid, 6, 4)}）。`);
+      this.log.info(`[${rt.meta.name}] Ignored duplicate message (msgid=${maskId(msgid, 6, 4)}).`);
       return;
     }
 
@@ -1147,7 +1147,7 @@ export class Bridge {
     try {
       const bots = await this.#listBotsCached();
       paused = Boolean(bots.find((b) => b.id === rt.meta.orcaBotId)?.paused);
-    } catch { /* 暂时无法查询 Bot 状态，仍按本地权限检查 */ }
+    } catch { /* Bot status may be unavailable. Local access checks still apply. */ }
     if (this.stopped || rt.removing || rt.savingAccess || !canAsk(rt.meta, sender.id, chatKey)) return;
     if (paused) {
       return this.#notice(rt, reqId, 'paused:' + key, `Orca Bot「${rt.meta.orcaBotName}」当前已暂停，请先恢复后再提问。`);
@@ -1228,11 +1228,11 @@ export class Bridge {
       context,
     });
     item.bot_label = rt.meta.orcaBotName || rt.meta.name;
-    // 注意：queue.enqueue 已触发持久化（异步、不阻塞），这里不再重复 await 写入
+    // queue.enqueue already starts asynchronous persistence. Avoid an additional blocking write.
 
-    this.log.info(`[${rt.meta.name}] 入队 ${item.request_id.slice(0, 12)}… · ${item.chat_type} · 排队 ${position}${attachments.length ? ` · 附件 ${attachments.length}` : ''}`);
+    this.log.info(`[${rt.meta.name}] Queued ${item.request_id.slice(0, 12)}… · ${item.chat_type} · queue ${position}${attachments.length ? ` · attachments ${attachments.length}` : ''}`);
 
-    // 立即派发，不等流式回执的 ACK（回执与派发并行，缩短首字节延迟）
+    // Dispatch immediately while the stream acknowledgement is in flight to reduce latency.
     if (reqId) {
       const receipt = receiptText(position, waitForSlot);
       const stopTaskId = newTaskId('stop');
@@ -1255,14 +1255,14 @@ export class Bridge {
           if (current()) await this.#respondPlain(rt, reqId, receipt);
         }
         if (!cardDelivered && rt.conn?.online && current()) {
-          // 旧网关不支持 stream_with_template_card：单独发 Stop 卡片
+          // Older gateways lack stream_with_template_card. Send the stop card separately.
           await rt.conn.sendTemplateCard(chatIdOf(chatKey), stopCard).catch(() => {});
         }
       })().catch(() => { stream.supported = false; });
     }
 
     this.#broadcastStatus();
-    this.drain(rt).catch((err) => this.log.error(`[${rt.meta.name}] 派发异常：${formatError(err)}`));
+    this.drain(rt).catch((err) => this.log.error(`[${rt.meta.name}] Dispatch failed: ${formatError(err)}`));
   }
 
   async #respondPlain(rt, reqId, text) {
@@ -1281,7 +1281,7 @@ export class Bridge {
     const reqId = callbackReqId(headers);
     if (!reqId) return;
     const r = await rt.conn?.respondWelcome(reqId, welcome);
-    if (r && !r.ok) this.log.warn(`[${rt.meta.name}] 发送欢迎语失败：${r.errcode ?? 'unknown'}`);
+    if (r && !r.ok) this.log.warn(`[${rt.meta.name}] Could not send welcome message: ${r.errcode ?? 'unknown'}`);
   }
 
   async #handleTemplateCardEvent(rt, body, headers) {
@@ -1344,7 +1344,7 @@ export class Bridge {
     this.#clearStopCard(rt, item);
     this.#rememberTombstone(requestId);
     rt.progressAt.delete(requestId);
-    this.log.info(`[${rt.meta.name}] 已停止接收 ${requestId.slice(0, 12)}… 的回复`);
+    this.log.info(`[${rt.meta.name}] Stopped receiving replies for ${requestId.slice(0, 12)}…`);
     this.#broadcastStatus();
     rt.dispatches.get(requestId)?.abort();
     const stopping = this.#stopOutcome(item);
@@ -1364,7 +1364,7 @@ export class Bridge {
     await this.loadDedupe(rt);
     if (rt.dedupe.has(msgid)) return false;
     rt.dedupe.set(msgid, this.now());
-    // 持久化不阻塞热路径；内存表已生效，崩溃最多丢失最近未落盘的去重记录
+    // Persist off the hot path. A crash may lose the most recent unflushed deduplication entries.
     const t = this.now();
     for (const [key, ts] of rt.dedupe) if (t - ts > DEDUPE_RETENTION_MS) rt.dedupe.delete(key);
     while (rt.dedupe.size > MAX_DEDUPE_ENTRIES) rt.dedupe.delete(rt.dedupe.keys().next().value);
@@ -1376,7 +1376,7 @@ export class Bridge {
       rows,
       () => this.conns.has(rt.meta.id) && !rt.removing,
     ).catch((err) => {
-      this.log.warn(`[${rt.meta.name}] 去重表持久化失败：${formatError(err)}`);
+      this.log.warn(`[${rt.meta.name}] Could not persist deduplication table: ${formatError(err)}`);
     });
     return true;
   }
@@ -1402,7 +1402,7 @@ export class Bridge {
     return true;
   }
 
-  // ------------------------------------------------------------ 派发
+  // Dispatch
 
   async drain(rt) {
     if (this.stopped || rt.removing || rt.savingAccess) return;
@@ -1412,7 +1412,7 @@ export class Bridge {
     const items = rt.queue.takeDispatchable(undefined, rt.queue.activeChatKeys());
     for (const item of items) {
       this.dispatchOne(rt, item.request_id).catch((err) => {
-        this.log.error(`[${rt.meta.name}] 派发 ${item.request_id.slice(0, 12)}… 异常：${formatError(err)}`);
+        this.log.error(`[${rt.meta.name}] Dispatch ${item.request_id.slice(0, 12)}… failed: ${formatError(err)}`);
         this.finishItem(rt, item.request_id, { notifyText: '⚠️ 无法把消息交给 Orca Bot，请在连接面板查看日志。' });
       });
     }
@@ -1443,15 +1443,15 @@ export class Bridge {
     if (this.stopped || rt.removing || rt.queue.byRequestId(requestId) !== item || item.delivery) return;
     // A callback can beat the CLI receipt. Never replay a possibly accepted handoff.
     if (error && !error.uncertain && !item.readLocally) {
-      this.log.error(`[${rt.meta.name}] Orca Bot 派发失败：${formatError(error)}`);
+      this.log.error(`[${rt.meta.name}] Orca Bot dispatch failed: ${formatError(error)}`);
       await this.finishItem(rt, requestId, { notifyText: '⚠️ 无法派发给 Orca Bot，请检查 Orca 版本、连接和 Bot 状态。' });
       return;
     }
     rt.queue.markDispatched(requestId);
     if (error && !item.readLocally) {
-      this.log.warn(`[${rt.meta.name}] 未收到 Orca 回执，等待 Bot 回传，不重复派发。`);
+      this.log.warn(`[${rt.meta.name}] Orca receipt missing. Waiting for Bot callback without retrying the handoff.`);
     } else {
-      this.log.info(`[${rt.meta.name}] 已派发给 Orca Bot「${rt.meta.orcaBotName || '—'}」`);
+      this.log.info(`[${rt.meta.name}] Dispatched to Orca Bot '${rt.meta.orcaBotName || '—'}'`);
     }
     this.#broadcastStatus();
   }
@@ -1470,7 +1470,7 @@ export class Bridge {
     this.drain(rt).catch(() => {});
   }
 
-  // ------------------------------------------------------------ 会话历史
+  // Conversation history
 
   async #historyTable(rt) {
     if (rt.history instanceof Map) return rt.history;
@@ -1486,7 +1486,7 @@ export class Bridge {
         for (const [chatKey, rounds] of Object.entries(saved)) table.set(chatKey, normalizeRounds(rounds));
       }
     } catch (err) {
-      this.log.warn(`[${rt.meta.name}] 读取会话历史失败：${formatError(err)}`);
+      this.log.warn(`[${rt.meta.name}] Could not read conversation history: ${formatError(err)}`);
     }
     rt.history = table;
     return table;
@@ -1512,14 +1512,14 @@ export class Bridge {
     const rounds = appendRound(table.get(chatKey) ?? [], { user, assistant, at: at || isoNow(this.now()) });
     table.delete(chatKey);
     table.set(chatKey, rounds);
-    // 只保留最近活跃的 200 个会话，避免历史表无限增长
+    // Retain only the 200 most recently active chats to bound the history table.
     if (table.size > 200) {
       for (const key of table.keys()) {
         if (table.size <= 200) break;
         table.delete(key);
       }
     }
-    // 持久化不阻塞回传热路径（内存表已更新）
+    // Persist off the callback hot path after updating the in-memory history.
     this.#enqueueStorageWrite(
       this.historyPersistChains,
       rt.meta.id,
@@ -1527,7 +1527,7 @@ export class Bridge {
       jsonSafe(Object.fromEntries(recentEntries([...table.entries()]))),
       () => this.conns.has(rt.meta.id) && !rt.removing,
     ).catch((err) => {
-      this.log.warn(`[${rt.meta.name}] 保存会话历史失败：${formatError(err)}`);
+      this.log.warn(`[${rt.meta.name}] Could not save conversation history: ${formatError(err)}`);
     });
   }
 
@@ -1549,7 +1549,7 @@ export class Bridge {
     return null;
   }
 
-  // ------------------------------------------------------------ MCP 回调
+  // MCP callbacks
 
   #rememberTombstone(requestId, ttlMs = TOMBSTONE_TTL_MS) {
     if (!requestId) return;
@@ -1676,7 +1676,7 @@ export class Bridge {
       const r = await rt.conn?.respondStream(item.stream.reqId, item.stream.streamId, content, true);
       if (r?.ok) { this.#clearStopCard(rt, item); return { ok: true, via: 'stream' }; }
       item.stream.supported = false;
-      this.log.warn(`[${rt.meta.name}] 流式最终回复未确认，改用主动推送。`);
+      this.log.warn(`[${rt.meta.name}] Final stream reply unconfirmed. Sending a proactive message.`);
     }
     const out = await this.#sendToChat(rt, item.chat_key, content, checkpoint ? { item, checkpoint } : {});
     if (out.ok) {
@@ -1803,7 +1803,7 @@ export class Bridge {
       d.retryAt = this.now() + Math.min(60000, 5000 * 2 ** Math.min(d.attempts - 1, 4));
       await rt.queue.save().catch(() => {});
       if (d.attempts === 1) {
-        this.log.warn(`[${rt.meta.name}] 企微尚未确认送达，已保存答复，稍后自动重试。`);
+        this.log.warn(`[${rt.meta.name}] WeCom delivery unconfirmed. Saved reply for retry.`);
         this.#broadcastStatus();
       }
       return { ok: true, extra: { queued: true } };
@@ -1820,7 +1820,7 @@ export class Bridge {
     if (item.delivery || rt.settling.has(request_id)) return { ok: false, status: 409, error: '请求正在结束' };
     const res = await this.#sendFileToChat(rt, item, filePath, name);
     if (!res.ok) return { ok: false, status: 502, error: `发送文件失败：${redact(res.error || '未知原因')}` };
-    this.log.info(`[${rt.meta.name}] 已发送文件（${res.type}）`);
+    this.log.info(`[${rt.meta.name}] Sent file (${res.type})`);
     return { ok: true, extra: { type: res.type, name: res.name } };
   }
 
@@ -1948,7 +1948,7 @@ export class Bridge {
   #settleAsk(rt, chatKey, ask, parsed) {
     if (rt.pendingAsks.get(chatKey) !== ask) return;
     this.#releaseAsk(rt, ask);
-    this.log.info(`[${rt.meta.name}] 已收到提问回复。`);
+    this.log.info(`[${rt.meta.name}] Received answer to follow-up question.`);
     ask.resolve({ ok: true, ...parsed });
   }
 
@@ -1960,7 +1960,7 @@ export class Bridge {
     }
   }
 
-  // ------------------------------------------------------------ 巡检
+  // Maintenance sweep
 
   async sweep() {
     const timeoutMs = this.settings.requestTimeoutSec * 1000;
@@ -1969,16 +1969,16 @@ export class Bridge {
       for (const it of rt.queue.expired(timeoutMs)) {
         if (it.delivery || rt.settling.has(it.request_id) || rt.queue.byRequestId(it.request_id) !== it ||
             rt.pendingAsks.get(it.chat_key)?.request_id === it.request_id || !rt.queue.isExpired(it, timeoutMs)) continue;
-        this.log.warn(`[${rt.meta.name}] 请求超时（${this.settings.requestTimeoutSec}s）：${it.request_id.slice(0, 12)}…`);
+        this.log.warn(`[${rt.meta.name}] Request timed out (${this.settings.requestTimeoutSec}s): ${it.request_id.slice(0, 12)}…`);
         await this.finishItem(rt, it.request_id, { notifyText: '⏱️ 等待回复超时，请在 Orca 核对任务状态后再重试。' });
       }
       const t = this.now();
       for (const [id, ts] of rt.dedupe) if (t - ts > DEDUPE_RETENTION_MS) rt.dedupe.delete(id);
-      // 按时间和条数限制内存中的去重表
+      // Bound the in-memory deduplication table by age and entry count.
       while (rt.dedupe.size > MAX_DEDUPE_ENTRIES) rt.dedupe.delete(rt.dedupe.keys().next().value);
       for (const [id, ts] of rt.progressAt) if (t - ts > timeoutMs) rt.progressAt.delete(id);
       for (const [id, ts] of rt.refusalAt) if (t - ts > REFUSAL_THROTTLE_MS) rt.refusalAt.delete(id);
-      // 清理已不存在的 stop 卡片映射，避免无限增长
+      // Remove stop cards for requests that no longer exist.
       for (const [taskId, entry] of rt.stopCards) {
         if (!rt.queue.byRequestId(entry.request_id)) rt.stopCards.delete(taskId);
       }
@@ -2003,7 +2003,7 @@ export class Bridge {
     for (const [id, exp] of this.tombstones) if (exp <= now) this.tombstones.delete(id);
     if (now - this.lastAttachmentSweepAt >= ATTACHMENT_SWEEP_INTERVAL_MS) {
       this.lastAttachmentSweepAt = now;
-      this.cleanupAttachments({ now }).catch((err) => this.log.warn(`清理附件失败：${formatError(err)}`));
+      this.cleanupAttachments({ now }).catch((err) => this.log.warn(`Could not clean up attachments: ${formatError(err)}`));
     }
     for (const [scode, sess] of this.qrSessions) {
       if (sess.successAt && now - sess.successAt > QR_CREDENTIAL_TTL_MS) {
@@ -2018,7 +2018,7 @@ export class Bridge {
     }
   }
 
-  // ------------------------------------------------------------ 扫码绑定
+  // QR pairing
 
   async startQr(input = {}) {
     const generation = ++this.qrGeneration;
@@ -2069,7 +2069,7 @@ export class Bridge {
     sess.timer = this.timers.setInterval(() => { this.tickQr(r.scode).catch(() => {}); }, QR_POLL_INTERVAL_MS);
     sess.timer?.unref?.();
     this.qrSessions.set(r.scode, sess);
-    this.log.info(`已为 Orca Bot「${bot.name}」生成扫码二维码（有效期 5 分钟）。`);
+    this.log.info(`Generated QR code for Orca Bot '${bot.name}' (valid for five minutes).`);
     return this.#qrPayload(sess);
   }
 
@@ -2093,7 +2093,7 @@ export class Bridge {
       this.qrSessions.delete(id);
       cancelled += 1;
     }
-    if (!silent && cancelled) this.log.info('已取消扫码会话。');
+    if (!silent && cancelled) this.log.info('QR session canceled.');
   }
 
   async tickQr(scode) {
@@ -2126,8 +2126,8 @@ export class Bridge {
         sess.steps = makeSteps();
         this.timers.clearInterval(sess.timer);
         sess.timer = null;
-        this.log.info(`扫码成功：机器人 ${sess.botIdMasked}（Secret 不会回显），开始自动配置 Orca Bot「${sess.orcaBotName}」。`);
-        this.#completeQrProvision(sess).catch((err) => this.log.error(`自动配置异常：${formatError(err)}`));
+        this.log.info(`Scan successful: bot ${sess.botIdMasked} (Secret hidden). Provisioning Orca Bot '${sess.orcaBotName}'.`);
+        this.#completeQrProvision(sess).catch((err) => this.log.error(`Provisioning failed: ${formatError(err)}`));
       } else if (r.kind === 'init') {
         sess.status = 'init';
         sess.message = '等待扫码…';
@@ -2170,7 +2170,7 @@ export class Bridge {
       sess.message = `配置失败：${sess.error}`;
       if (Array.isArray(err?.steps)) sess.steps = err.steps;
       sess.secret = '';
-      this.log.error(`自动配置 Orca Bot「${sess.orcaBotName}」失败：${sess.error}`);
+      this.log.error(`Could not provision Orca Bot '${sess.orcaBotName}' failed: ${sess.error}`);
     }
   }
 
@@ -2180,7 +2180,7 @@ export class Bridge {
     if (rt?.conn?.online) {
       sess.status = 'connected';
       sess.message = '已连接，请在企微中私聊配对';
-      this.notify('企业微信已连接', `${sess.connection.name} · 请私聊机器人完成配对`);
+      this.notify('WeCom connected', `${sess.connection.name} · Complete pairing in a private chat`);
     } else if (!rt || [CONN_STATUS.AUTH_FAILED, CONN_STATUS.REPLACED].includes(rt.conn?.status) ||
                this.now() - sess.authStartedAt > 30000) {
       sess.status = 'error';
@@ -2210,7 +2210,7 @@ export class Bridge {
     };
   }
 
-  // ------------------------------------------------------------ 手动绑定
+  // Manual binding
 
   async bindManual(input = {}) {
     const orcaBotId = String(input.orcaBotId ?? '').trim();
@@ -2301,9 +2301,9 @@ export class Bridge {
       await this.orca.secrets.delete(K.SECRET_PREFIX + id).catch(() => {});
       throw err;
     }
-    this.log.info(`[${finalName}] 已创建连接：机器人 ${maskId(botId)} → Orca Bot「${orcaBotName}」`);
+    this.log.info(`[${finalName}] Created connection: bot ${maskId(botId)} -> Orca Bot '${orcaBotName}'`);
     this.#broadcastStatus();
-    await this.connect(id).catch(() => this.log.warn(`[${finalName}] 已保存，请手动重连。`));
+    await this.connect(id).catch(() => this.log.warn(`[${finalName}] Saved. Reconnect manually.`));
     return id;
   }
 
@@ -2347,7 +2347,7 @@ export class Bridge {
     if (input.resetOwner) {
       for (const item of [...rt.queue.items]) this.#stopRequest(rt, item.request_id);
     }
-    this.log.info(`[${rt.meta.name}] 连接配置已更新。`);
+    this.log.info(`[${rt.meta.name}] Connection settings updated.`);
     this.#broadcastStatus();
     return { ok: true, id: rt.meta.id };
   }
@@ -2394,7 +2394,7 @@ export class Bridge {
     this.#secretCache.delete(id);
     this.conns.delete(id);
     await this.#persistConnections();
-    this.log.info(`[${rt.meta.name}] 连接及凭证已删除。`);
+    this.log.info(`[${rt.meta.name}] Connection and credentials deleted.`);
     this.#broadcastStatus();
     return { ok: true };
   }
@@ -2448,7 +2448,7 @@ export class Bridge {
     ];
     const ok = checks.every((c) => c.ok);
     const message = ok ? '连接检查通过' : checks.filter((c) => c.ok === false).map((c) => c.label + ' ' + c.detail).join('，');
-    this.log[ok ? 'info' : 'warn'](`[${rt.meta.name}] 测试：${message}`);
+    this.log[ok ? 'info' : 'warn'](`[${rt.meta.name}] Connection check: ${message}`);
     return { ok, checks, message, error: ok ? '' : message };
   }
 
@@ -2462,9 +2462,9 @@ export class Bridge {
         persisted = true;
       }
     } catch (err) {
-      this.log.warn(`保存设置 autoConnect 失败，仅本次运行有效：${formatError(err)}`);
+      this.log.warn(`Could not persist autoConnect. Applies only to this session: ${formatError(err)}`);
     }
-    this.log.info(`启动时连接（autoConnect）已切换为${on ? '开' : '关'}` + (persisted ? '（已保存）' : '（未保存）'));
+    this.log.info(`Auto-connect switched ${on ? 'on' : 'off'}` + (persisted ? ' (saved)' : ' (unsaved)'));
     this.#broadcastStatus();
     return { ok: true, value: on, persisted, settings: { ...this.settings } };
   }
@@ -2486,7 +2486,7 @@ export class Bridge {
     }
   }
 
-  // ------------------------------------------------------------ 面板数据
+  // Panel data
 
   async snapshot() {
     const now = this.now();
@@ -2600,7 +2600,7 @@ export class Bridge {
     try {
       this.orca?.panels?.post?.('wecom.status', this.#statusOnly());
       this.#updateStatusBar();
-    } catch { /* 无面板 */ }
+    } catch { /* Panel not available */ }
   }
 
   #statusOnly() {
@@ -2617,22 +2617,22 @@ export class Bridge {
 
   #updateStatusBar() {
     const s = this.#statusOnly();
-    const text = s.total === 0 ? 'BotRelay · 离线' : `BotRelay · ${s.online}/${s.total} 在线`;
+    const text = `BotRelay · ${s.online}/${s.total}`;
     const tone = s.online > 0 ? 'success' : (s.total > 0 ? 'warning' : 'neutral');
     try {
       const p = this.orca?.host?.call?.('statusBar.update', { id: 'wecom-status', text, tone });
       if (p && typeof p.catch === 'function') p.catch(() => {});
-    } catch { /* 老宿主没有该 API */ }
+    } catch { /* Older hosts may lack this API */ }
   }
 
   notify(title, body) {
     try {
       const p = this.orca?.host?.call?.('notifications.show', { title: `BotRelay · ${title}`, body: redact(String(body ?? '')) });
       if (p && typeof p.catch === 'function') p.catch(() => {});
-    } catch { /* 忽略 */ }
+    } catch { /* Ignore notification errors */ }
   }
 
-  // ------------------------------------------------------------ 面板操作入口
+  // Panel request handlers
 
   async handle(name, input) {
     switch (name) {
@@ -2668,7 +2668,7 @@ export class Bridge {
       case 'wecom.settings.setAutoConnect':
         return jsonSafe(await this.setAutoConnect(input?.value === true));
       case 'wecom.settings.reloadGateway': {
-        const settings = await this.reloadSettings('网关地址已更新', { reconnectOnGatewayChange: false });
+        const settings = await this.reloadSettings('Gateway address updated', { reconnectOnGatewayChange: false });
         let reconnected = 0;
         for (const rt of this.conns.values()) {
           if (!rt.meta.hasSecret && !rt.secret) continue;
@@ -2676,11 +2676,11 @@ export class Bridge {
           await this.connect(rt.meta.id).catch(() => {});
           reconnected += 1;
         }
-        this.log.info(`已按新的 gatewayUrl（${settings.gatewayUrl || GATEWAY_DEFAULT}）重连 ${reconnected} 条连接。`);
+        this.log.info(`Using new gatewayUrl (${settings.gatewayUrl || GATEWAY_DEFAULT}). Reconnected ${reconnected} connections.`);
         return { ok: true, gatewayUrl: settings.gatewayUrl || GATEWAY_DEFAULT, reconnected };
       }
       case 'wecom.settings.reload': {
-        const settings = await this.reloadSettings('面板请求重读设置');
+        const settings = await this.reloadSettings('Panel requested settings reload');
         return { ok: true, settings };
       }
       default:
@@ -2725,8 +2725,8 @@ export default async function activate(orca) {
   try {
     orca.commands.register('wecom.status', async () => {
       const s = await bridge.snapshot();
-      const rows = s.connections.map((c) => `${c.name}: ${c.statusLabel}（队列 ${c.queue}）`).join('；');
-      return `${s.statusText} · 回调端口 ${s.callbackPort ?? '未启动'} · ${rows || '还没有连接'} · MCP=${s.mcpPath}`;
+      const rows = s.connections.map((c) => `${c.name}: ${c.status} (queued ${c.queue})`).join(' / ');
+      return `BotRelay · ${s.online}/${s.total} online · callback port ${s.callbackPort ?? 'not running'} · ${rows || 'no connections'} · MCP=${s.mcpPath}`;
     });
     orca.commands.register('wecom.connect', async () => {
       const ids = [...bridge.conns.keys()];
@@ -2740,13 +2740,13 @@ export default async function activate(orca) {
     });
     orca.commands.register('wecom.diagnostics', async () => JSON.stringify(bridge.diagnostics(), null, 2));
   } catch (err) {
-    bridge.log.warn(`注册命令失败：${formatError(err)}`);
+    bridge.log.warn(`Could not register commands: ${formatError(err)}`);
   }
 
   try {
     await bridge.start();
   } catch (err) {
-    bridge.log.error(`插件启动失败：${formatError(err)}`);
+    bridge.log.error(`Plugin startup failed: ${formatError(err)}`);
   }
   return bridge;
 }

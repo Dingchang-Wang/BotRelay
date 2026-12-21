@@ -1,5 +1,5 @@
-// 性能基准：在进程内用 mock 依赖驱动 Bridge，测量热路径延迟与吞吐。
-// 用法：node bench/perf.mjs [iterations]
+// In-process benchmark using mocked Bridge dependencies to measure hot-path latency and throughput.
+// Usage: node bench/perf.mjs [iterations]
 
 import { promises as fs } from 'node:fs';
 import os from 'node:os';

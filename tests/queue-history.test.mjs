@@ -77,7 +77,7 @@ test('queue: per-chat serialization with cross-chat concurrency', () => {
   q.markDispatched(a.item.request_id);
   q.markDispatching(c.item.request_id);
   q.markDispatched(c.item.request_id);
-  // b 与 a 同会话，即使 a 完成前有空位也不能并行
+  // b shares a chat with a and cannot start while a runs, even with free capacity.
   assert.equal(q.takeDispatchable(undefined, q.activeChatKeys()).length, 0);
   q.remove(a.item.request_id);
   items = q.takeDispatchable(undefined, q.activeChatKeys());
